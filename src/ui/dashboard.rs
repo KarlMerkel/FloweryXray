@@ -977,8 +977,20 @@ fn render_active_server_card(app: &mut FloweryApp, ui: &mut egui::Ui, p: &Palett
             } else {
                 ("—".into(), p.text_muted)
             };
+            let ping_tip = match (srv.last_url_ping_ms, srv.last_tcp_ping_ms, &srv.last_ping_error) {
+                (Some(u), Some(t), _) => format!(
+                    "HTTP 204 (реальный через весь маршрут): {u} мс\nTCP до входа: {t} мс"
+                ),
+                (Some(u), None, _) => format!("HTTP 204 (реальный через весь маршрут): {u} мс"),
+                (None, Some(t), Some(err)) => {
+                    format!("TCP до входа: {t} мс\nHTTP 204 не прошёл: {err}")
+                }
+                (None, None, Some(err)) => format!("Ошибка пинга: {err}"),
+                (None, Some(t), None) => format!("TCP до входа: {t} мс (ещё не проверено HTTP 204)"),
+                (None, None, None) => "Последний измеренный отклик сервера".into(),
+            };
             ui.label(RichText::new(ping_str).monospace().size(13.0).color(ping_color))
-                .on_hover_text(srv.last_ping_error.clone().unwrap_or_else(|| "Последний измеренный отклик сервера".into()));
+                .on_hover_text(ping_tip);
         });
     });
 

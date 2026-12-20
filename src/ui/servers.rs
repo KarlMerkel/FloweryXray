@@ -390,6 +390,28 @@ pub fn render_servers(app: &mut FloweryApp, ui: &mut egui::Ui, p: &Palette) {
                     egui::FontId::monospace(12.5),
                     ping_color,
                 );
+                let ping_tip = match (s.last_url_ping_ms, s.last_tcp_ping_ms, &s.last_ping_error) {
+                    (Some(u), Some(t), _) => format!(
+                        "HTTP 204 (реальный через весь маршрут): {u} мс\nTCP до входа: {t} мс\n(Некоторые клиенты показывают только TCP, поэтому цифра там ниже)"
+                    ),
+                    (Some(u), None, _) => {
+                        format!("HTTP 204 (реальный через весь маршрут): {u} мс")
+                    }
+                    (None, Some(t), Some(err)) => {
+                        format!("TCP до входа: {t} мс\nHTTP 204 не прошёл: {err}")
+                    }
+                    (None, None, Some(err)) => format!("Ошибка пинга: {err}"),
+                    (None, Some(t), None) => format!(
+                        "TCP до входа: {t} мс (не проверено HTTP 204 — нажми «Найти лучший» или ПКМ)"
+                    ),
+                    (None, None, None) => "Ещё не проверялся (нажми «Найти лучший» или ПКМ)".into(),
+                };
+                let ping_rect = egui::Rect::from_min_max(
+                    egui::pos2(row_rect.right() - 196.0, row_rect.top() + 8.0),
+                    egui::pos2(row_rect.right() - 132.0, row_rect.bottom() - 8.0),
+                );
+                ui.interact(ping_rect, ui.id().with(("ping_tip", s.id)), Sense::hover())
+                    .on_hover_text(ping_tip);
 
                 // Переключатель ядра на сервере (Авто / Xray / sing-box)
                 let core_btn_rect = egui::Rect::from_center_size(
