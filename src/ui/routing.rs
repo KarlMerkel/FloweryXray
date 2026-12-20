@@ -64,9 +64,9 @@ pub fn render_routing(app: &mut FloweryApp, ui: &mut egui::Ui, p: &Palette) {
             // 2. Пользовательские правила доменов/IP
             glass_card(ui, p, 16, |ui| {
                 ui.set_min_width(ui.available_width());
-                ui.label(RichText::new("Свои правила (домены, IP, CIDR)").size(15.0).color(p.text_primary));
+                ui.label(RichText::new("Свои правила для сайтов").size(15.0).color(p.text_primary));
                 ui.label(
-                    RichText::new("Можно просто написать сайт (например youtube.com) — префикс не обязателен")
+                    RichText::new("Просто впиши домен (например youtube.com) и выбери действие. Для точного совпадения или IP: full:ya.ru, ip:1.1.1.1/32")
                         .size(12.0)
                         .color(p.text_muted),
                 );

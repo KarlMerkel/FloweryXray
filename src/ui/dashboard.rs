@@ -472,10 +472,10 @@ pub fn render_dashboard(app: &mut FloweryApp, ui: &mut egui::Ui, p: &Palette) {
                                             "Весь трафик системы напрямую через ядро"
                                         }
                                         TunnelMode::Tun2Proxy => {
-                                            "Виртуальный адаптер wintun поверх SOCKS5"
+                                            "Виртуальный адаптер поверх локального SOCKS5"
                                         }
                                         TunnelMode::SystemProxy => {
-                                            "Только браузеры и программы с прокси Windows"
+                                            "Только браузеры и программы с прокси системы"
                                         }
                                     };
                                     ui.label(
@@ -515,6 +515,18 @@ pub fn render_dashboard(app: &mut FloweryApp, ui: &mut egui::Ui, p: &Palette) {
                                             app.toast("Ядро применится при следующем подключении");
                                         }
                                     }
+                                    ui.add_space(4.0);
+                                    let core_desc = match app.data.settings.core {
+                                        CoreKind::Xray => {
+                                            "Лучше для JSON-подписок из Telegram-ботов"
+                                        }
+                                        CoreKind::SingBox => {
+                                            "Поддерживает исключение программ в TUN-режиме"
+                                        }
+                                    };
+                                    ui.label(
+                                        RichText::new(core_desc).size(11.0).color(p.text_muted),
+                                    );
                                 });
                             });
                     },

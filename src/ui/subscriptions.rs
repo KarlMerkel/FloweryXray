@@ -33,34 +33,44 @@ pub fn render_subscriptions(app: &mut FloweryApp, ui: &mut egui::Ui, p: &Palette
                     .font(egui::TextStyle::Monospace),
             );
             ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.label(RichText::new("Название (необязательно)").size(12.0).color(p.text_secondary));
-                    ui.add(
-                        egui::TextEdit::singleline(&mut app.new_sub_name)
-                            .hint_text("Подтянется из Profile-Title")
-                            .desired_width(240.0),
-                    );
+            egui::CollapsingHeader::new(
+                RichText::new("Дополнительные настройки (трогай, только если бот не отдаёт подписку)")
+                    .size(12.0)
+                    .color(p.text_secondary),
+            )
+            .id_salt("new_sub_advanced")
+            .default_open(false)
+            .show(ui, |ui| {
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new("Название (необязательно)").size(12.0).color(p.text_secondary));
+                        ui.add(
+                            egui::TextEdit::singleline(&mut app.new_sub_name)
+                                .hint_text("Подтянется автоматически")
+                                .desired_width(240.0),
+                        );
+                    });
+                    ui.add_space(12.0);
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new("User-Agent для бота").size(12.0).color(p.text_secondary));
+                        egui::ComboBox::from_id_salt("new_sub_ua")
+                            .selected_text(&app.new_sub_ua)
+                            .width(220.0)
+                            .show_ui(ui, |ui| {
+                                for (label, val) in UA_PRESETS {
+                                    ui.selectable_value(&mut app.new_sub_ua, (*val).to_string(), *label);
+                                }
+                            });
+                    });
                 });
-                ui.add_space(12.0);
-                ui.vertical(|ui| {
-                    ui.label(RichText::new("User-Agent для бота").size(12.0).color(p.text_secondary));
-                    egui::ComboBox::from_id_salt("new_sub_ua")
-                        .selected_text(&app.new_sub_ua)
-                        .width(220.0)
-                        .show_ui(ui, |ui| {
-                            for (label, val) in UA_PRESETS {
-                                ui.selectable_value(&mut app.new_sub_ua, (*val).to_string(), *label);
-                            }
-                        });
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut app.new_sub_hwid, "Отправлять HWID-заголовки (для лимита устройств у бота)");
+                    ui.add_space(16.0);
+                    ui.label(RichText::new("Автообновление (ч):").size(12.5).color(p.text_secondary));
+                    ui.add(egui::DragValue::new(&mut app.new_sub_interval).range(1..=168));
                 });
-            });
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                ui.checkbox(&mut app.new_sub_hwid, "Отправлять HWID-заголовки (как в Happ)");
-                ui.add_space(16.0);
-                ui.label(RichText::new("Интервал (ч):").size(12.5).color(p.text_secondary));
-                ui.add(egui::DragValue::new(&mut app.new_sub_interval).range(1..=168));
             });
             ui.add_space(12.0);
             ui.horizontal(|ui| {
@@ -81,7 +91,7 @@ pub fn render_subscriptions(app: &mut FloweryApp, ui: &mut egui::Ui, p: &Palette
                 ui.label(RichText::new("Подписок пока нет").size(15.0).color(p.text_primary));
                 ui.add_space(4.0);
                 ui.label(
-                    RichText::new("Нажми «Добавить подписку» и вставь https://-ссылку из Telegram-бота. Поддерживаются VLESS, VMess, Trojan, Shadowsocks, Hysteria2 и JSON-массивы.")
+                    RichText::new("FloweryXray — бесплатный клиент без встроенных серверов. Нажми «Добавить подписку» и вставь https://-ссылку от твоего VPN-сервиса или Telegram-бота.")
                         .size(13.0)
                         .color(p.text_secondary),
                 );

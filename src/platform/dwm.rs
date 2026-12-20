@@ -102,6 +102,11 @@ pub fn extract_hwnd(handle: raw_window_handle::WindowHandle<'_>) -> Option<isize
     }
 }
 
+#[cfg(not(windows))]
+pub fn extract_hwnd(_handle: raw_window_handle::WindowHandle<'_>) -> Option<isize> {
+    None
+}
+
 #[cfg(windows)]
 pub fn show_and_focus_window(hwnd_raw: isize) {
     use std::ffi::c_void;
