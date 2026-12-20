@@ -1,0 +1,32 @@
+# Rust / Cargo build outputs
+/target/
+**/*.rs.bk
+
+# Runtime data, configs, credentials, and logs
+*.log
+*.tmp
+*.bak
+state.json
+sysproxy_backup.json
+xray_active.json
+singbox_active.json
+/bin/
+/run/
+/logs/
+*.exe
+*.dll
+*.dat
+
+# Environment & secrets
+.env
+.env.*
+*.key
+*.pem
+*.pfx
+
+# Editors & OS files
+.vscode/
+.idea/
+Thumbs.db
+Desktop.ini
+.DS_Store
