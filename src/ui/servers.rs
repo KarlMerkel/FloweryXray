@@ -112,6 +112,17 @@ pub fn render_servers(app: &mut FloweryApp, ui: &mut egui::Ui, p: &Palette) {
     }
 
     // Поиск + быстрые фильтры (Все / Избранное / Рабочие / VLESS / Hysteria) + скрытие ошибок
+    let total_count = app.data.servers.len();
+    let fav_count = app.data.servers.iter().filter(|s| s.favorite).count();
+    let working_count = app
+        .data
+        .servers
+        .iter()
+        .filter(|s| {
+            s.last_url_ping_ms.is_some()
+                || (s.last_tcp_ping_ms.is_some() && s.last_ping_error.is_none())
+        })
+        .count();
     let dead_count = app
         .data
         .servers
@@ -119,6 +130,7 @@ pub fn render_servers(app: &mut FloweryApp, ui: &mut egui::Ui, p: &Palette) {
         .filter(|s| s.last_ping_error.is_some())
         .count();
     glass_card(ui, p, 10, |ui| {
+        ui.set_min_width(ui.available_width());
         ui.horizontal_wrapped(|ui| {
             let (ir, _) = ui.allocate_exact_size(vec2(15.0, 15.0), Sense::hover());
             draw_icon(ui.painter(), ir, Icon::Search, p.text_muted);
@@ -126,15 +138,15 @@ pub fn render_servers(app: &mut FloweryApp, ui: &mut egui::Ui, p: &Palette) {
                 egui::TextEdit::singleline(&mut app.server_search)
                     .hint_text("Поиск по имени, стране или адресу")
                     .frame(false)
-                    .desired_width(210.0),
+                    .desired_width(190.0),
             );
             ui.separator();
             let chips = [
-                (ServerFilter::All, "Все"),
-                (ServerFilter::Favorites, "Избранное"),
-                (ServerFilter::Working, "Рабочие"),
-                (ServerFilter::Vless, "VLESS"),
-                (ServerFilter::Hysteria, "Hysteria"),
+                (ServerFilter::All, format!("Все ({total_count})")),
+                (ServerFilter::Favorites, if fav_count > 0 { format!("Избранное ({fav_count})") } else { "Избранное".into() }),
+                (ServerFilter::Working, if working_count > 0 { format!("Рабочие ({working_count})") } else { "Рабочие".into() }),
+                (ServerFilter::Vless, "VLESS".into()),
+                (ServerFilter::Hysteria, "Hysteria".into()),
             ];
             for (flt, label) in chips {
                 let sel = app.server_filter == flt;
@@ -235,11 +247,13 @@ pub fn render_servers(app: &mut FloweryApp, ui: &mut egui::Ui, p: &Palette) {
 
     let mut select_id = None;
     let mut connect_id = None;
+    let mut ping_one_id = None;
     let mut delete_id = None;
     let mut fav_idx = None;
     let mut start_rename = None;
     let mut copy_addr = None;
     let mut cycle_core_idx = None;
+    let is_connected_any = app.phase.is_connected();
 
     ScrollArea::vertical()
         .auto_shrink([false, false])
@@ -247,6 +261,7 @@ pub fn render_servers(app: &mut FloweryApp, ui: &mut egui::Ui, p: &Palette) {
             for idx in visible_indices {
                 let s = &app.data.servers[idx];
                 let is_active = active_id == Some(s.id);
+                let is_live = is_active && is_connected_any;
                 let (row_rect, resp) =
                     ui.allocate_exact_size(vec2(ui.available_width(), 48.0), Sense::click());
 
@@ -258,12 +273,19 @@ pub fn render_servers(app: &mut FloweryApp, ui: &mut egui::Ui, p: &Palette) {
                     p.glass_fill
                 };
 
+                let stroke_color = if is_live {
+                    p.positive
+                } else if is_active {
+                    p.accent
+                } else {
+                    p.hairline
+                };
                 ui.painter()
                     .rect_filled(row_rect, CornerRadius::same(RADIUS_CONTROL), bg);
                 ui.painter().rect_stroke(
                     row_rect,
                     CornerRadius::same(RADIUS_CONTROL),
-                    Stroke::new(1.0_f32, if is_active { p.accent } else { p.hairline }),
+                    Stroke::new(1.0_f32, stroke_color),
                     StrokeKind::Inside,
                 );
 
@@ -423,6 +445,10 @@ pub fn render_servers(app: &mut FloweryApp, ui: &mut egui::Ui, p: &Palette) {
                         connect_id = Some(sid);
                         ui.close_menu();
                     }
+                    if ui.add_enabled(!app.ping_running, egui::Button::new("Проверить пинг (HTTP 204)")).clicked() {
+                        ping_one_id = Some(sid);
+                        ui.close_menu();
+                    }
                     if ui.button(if s_fav { "Убрать из избранного" } else { "Добавить в избранное" }).clicked() {
                         fav_idx = Some(idx);
                         ui.close_menu();
@@ -504,6 +530,9 @@ pub fn render_servers(app: &mut FloweryApp, ui: &mut egui::Ui, p: &Palette) {
     if let Some(id) = connect_id {
         app.select_server(id);
         app.start_connect();
+    }
+    if let Some(id) = ping_one_id {
+        app.start_ping_single(id);
     }
     if let Some(id) = delete_id {
         app.data.servers.retain(|s| s.id != id);

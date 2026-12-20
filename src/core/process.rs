@@ -254,14 +254,14 @@ where
     if mode == TunnelMode::TunNative {
         on_phase(ConnectionPhase::StartingTun);
         let check_start = tokio::time::Instant::now();
-        while check_start.elapsed() < Duration::from_millis(250) {
+        while check_start.elapsed() < Duration::from_millis(180) {
             if let Ok(Some(st)) = core_child.try_wait() {
                 return Err(format!("Ядро завершилось до открытия порта {} (код: {st})", settings.socks_port));
             }
             if crate::platform::netstats::read_tun_counters(&settings.tun_interface_name).is_some() {
                 break;
             }
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
     }
 

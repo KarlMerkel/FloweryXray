@@ -139,15 +139,15 @@ pub fn render_dashboard(app: &mut FloweryApp, ui: &mut egui::Ui, p: &Palette) {
                                         18.0
                                     });
 
-                                    // Чистая спокойная кнопка питания (112px) с плавной дугой прогресса
-                                    let dial_size = 112.0_f32;
+                                    // Компактная круглая кнопка питания с чётким пиксельным маскотом 1:1 (64×64)
+                                    let dial_size = 104.0_f32;
                                     let (dial_rect, resp) = ui.allocate_exact_size(
                                         vec2(dial_size, dial_size),
                                         Sense::click(),
                                     );
                                     let c = dial_rect.center();
-                                    let outer_r = 54.0_f32;
-                                    let inner_r = 45.0_f32;
+                                    let outer_r = 49.0_f32;
+                                    let inner_r = 42.0_f32;
 
                                     let ready_to_connect = cores_ready && has_active;
                                     let state_color = match &app.phase {
@@ -302,7 +302,11 @@ pub fn render_dashboard(app: &mut FloweryApp, ui: &mut egui::Ui, p: &Palette) {
                                                     format!("{up} · проверяем доступ в интернет…")
                                                 }
                                                 VerifyState::Ok(ms) => {
-                                                    format!("{up} · {ms} мс · интернет работает")
+                                                    if let Some(start_ms) = app.last_connect_elapsed_ms {
+                                                        format!("{up} · {ms} мс · старт {:.1} с", start_ms as f32 / 1000.0)
+                                                    } else {
+                                                        format!("{up} · {ms} мс · интернет работает")
+                                                    }
                                                 }
                                                 VerifyState::Failed(_) => {
                                                     "Туннель работает, но сайты не отвечают".into()

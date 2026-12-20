@@ -40,6 +40,8 @@ cargo build --release
 
 Готовый файл появится в `target\release\flowery-xray.exe`. Пользовательские данные, ядра, логи и `state.json` хранятся в `%APPDATA%\FloweryXray\`.
 
+Также настроен workflow [.github/workflows/release.yml](.github/workflows/release.yml): при пуше тега `v*` (или ручном запуске) автоматически прогоняются тесты, собирается `flowery-xray.exe` и публикуется релиз с контрольной суммой `SHA-256`.
+
 ## Лицензия
 
 [MIT](LICENSE)

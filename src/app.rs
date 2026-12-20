@@ -82,6 +82,7 @@ pub struct FloweryApp {
     pub verify_gen: u64,
     pub connect_gen: Arc<AtomicU64>,
     pub connect_started: Option<Instant>,
+    pub last_connect_elapsed_ms: Option<u32>,
     pub active_rtt_ms: Option<u32>,
     pub running_tunnel: Arc<Mutex<Option<RunningTunnel>>>,
 
@@ -262,6 +263,7 @@ impl FloweryApp {
             verify_gen: 0,
             connect_gen: Arc::new(AtomicU64::new(0)),
             connect_started: None,
+            last_connect_elapsed_ms: None,
             active_rtt_ms: None,
             running_tunnel: Arc::new(Mutex::new(None)),
             tx,
@@ -839,6 +841,45 @@ impl FloweryApp {
         });
     }
 
+    pub fn start_ping_single(&mut self, id: Uuid) {
+        if self.ping_running {
+            return;
+        }
+        let Some(idx) = self.data.servers.iter().position(|s| s.id == id) else {
+            return;
+        };
+        self.data.servers[idx].last_url_ping_ms = None;
+        self.data.servers[idx].last_ping_error = None;
+        let server = self.data.servers[idx].clone();
+        let label = server.display_title().to_string();
+
+        self.ping_running = true;
+        self.ping_stage = format!("Тест: {label}");
+        self.ping_done = 0;
+        self.ping_total = 1;
+        self.auto_select_best_after_ping = false;
+        self.ping_cancel = Arc::new(AtomicBool::new(false));
+
+        let settings = self.data.settings.clone();
+        let paths = self.paths.clone();
+        let logger = self.logger.clone();
+        let tx = self.tx.clone();
+        let cancel = self.ping_cancel.clone();
+
+        let (ptx, mut prx) = mpsc::unbounded_channel::<PingUpdate>();
+        let tx_fwd = tx.clone();
+        self.rt.spawn(async move {
+            while let Some(u) = prx.recv().await {
+                let _ = tx_fwd.send(AppEvent::Ping(u));
+            }
+        });
+
+        self.rt.spawn(async move {
+            run_ping_batch(vec![server], settings, paths, PingMode::UrlTest, cancel, ptx, logger).await;
+            let _ = tx.send(AppEvent::PingFinished);
+        });
+    }
+
     pub fn start_ping(&mut self, mode: PingMode) {
         if self.ping_running || self.data.servers.is_empty() {
             return;
@@ -1041,6 +1082,7 @@ impl FloweryApp {
                         .connect_started
                         .map(|t| t.elapsed().as_millis() as u64);
                     self.connect_started = None;
+                    self.last_connect_elapsed_ms = elapsed_ms.map(|m| m.min(u32::MAX as u64) as u32);
                     self.phase = ConnectionPhase::Connected;
                     self.active_rtt_ms = None;
                     self.connected_since = Some(Instant::now());
@@ -1157,6 +1199,7 @@ impl FloweryApp {
                     self.phase = ConnectionPhase::Disconnected;
                     self.verify_state = VerifyState::Idle;
                     self.connect_started = None;
+                    self.last_connect_elapsed_ms = None;
                     self.active_rtt_ms = None;
                     self.connected_since = None;
                     self.live_health_failures = 0;

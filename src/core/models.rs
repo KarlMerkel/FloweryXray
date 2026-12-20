@@ -211,7 +211,7 @@ impl ServerProfile {
         if !self.security.is_empty() && self.security != "none" {
             parts.push(self.security.to_uppercase());
         }
-        if self.raw_json.is_some() {
+        if self.raw_json.is_some() && self.protocol != Protocol::RawJson {
             parts.push("JSON".into());
         }
         parts.join(" · ")
@@ -656,6 +656,15 @@ mod tests {
 
         assert!(s.delete_app_profile(games_id));
         assert!(!s.delete_app_profile(main_id));
+    }
+
+    #[test]
+    fn subtitle_does_not_duplicate_json_label() {
+        let mut s = sample_server();
+        s.protocol = Protocol::RawJson;
+        s.raw_json = Some(serde_json::json!({}));
+        let sub = s.subtitle();
+        assert_eq!(sub.matches("JSON").count(), 1, "subtitle was: {sub}");
     }
 
     #[cfg(windows)]
