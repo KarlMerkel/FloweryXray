@@ -39,7 +39,12 @@ pub fn is_elevated() -> bool {
 
 #[cfg(not(windows))]
 pub fn is_elevated() -> bool {
-    false
+    std::process::Command::new("id")
+        .arg("-u")
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .is_some_and(|s| s.trim() == "0")
 }
 
 #[cfg(windows)]
@@ -47,5 +52,12 @@ pub fn open_folder(path: &std::path::Path) {
     let _ = std::process::Command::new("explorer.exe").arg(path).spawn();
 }
 
-#[cfg(not(windows))]
-pub fn open_folder(_path: &std::path::Path) {}
+#[cfg(target_os = "macos")]
+pub fn open_folder(path: &std::path::Path) {
+    let _ = std::process::Command::new("open").arg(path).spawn();
+}
+
+#[cfg(all(not(windows), not(target_os = "macos")))]
+pub fn open_folder(path: &std::path::Path) {
+    let _ = std::process::Command::new("xdg-open").arg(path).spawn();
+}

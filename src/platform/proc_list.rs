@@ -71,7 +71,49 @@ pub fn list_running_processes() -> Vec<String> {
     set.into_iter().collect()
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+pub fn list_running_processes() -> Vec<String> {
+    let mut set = BTreeSet::new();
+    let skip = ["systemd", "kthreadd", "kworker", "flowery-xray", "xray", "sing-box", "tun2proxy-bin"];
+    if let Ok(entries) = std::fs::read_dir("/proc") {
+        for entry in entries.flatten() {
+            let fname = entry.file_name();
+            if !fname.to_string_lossy().chars().all(|c| c.is_ascii_digit()) {
+                continue;
+            }
+            if let Ok(comm) = std::fs::read_to_string(entry.path().join("comm")) {
+                let name = comm.trim().to_string();
+                let low = name.to_lowercase();
+                if !name.is_empty() && !skip.iter().any(|s| low.starts_with(s)) {
+                    set.insert(name);
+                }
+            }
+        }
+    }
+    set.into_iter().collect()
+}
+
+#[cfg(target_os = "macos")]
+pub fn list_running_processes() -> Vec<String> {
+    let mut set = BTreeSet::new();
+    let skip = ["flowery-xray", "xray", "sing-box", "tun2proxy-bin", "kernel_task", "launchd"];
+    if let Ok(out) = std::process::Command::new("ps").args(["-axo", "comm"]).output() {
+        let text = String::from_utf8_lossy(&out.stdout);
+        for line in text.lines().skip(1) {
+            let name = std::path::Path::new(line.trim())
+                .file_name()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let low = name.to_lowercase();
+            if !name.is_empty() && !skip.contains(&low.as_str()) {
+                set.insert(name);
+            }
+        }
+    }
+    set.into_iter().collect()
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 pub fn list_running_processes() -> Vec<String> {
     Vec::new()
 }

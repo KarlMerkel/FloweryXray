@@ -96,39 +96,66 @@ pub const RADIUS_BADGE: u8 = 6;
 pub fn setup_fonts(ctx: &Context) {
     let mut fonts = FontDefinitions::default();
 
-    let ui_candidates = [
-        r"C:\Windows\Fonts\segoeui.ttf",
-        r"C:\Windows\Fonts\SegUIVar.ttf",
-        r"C:\Windows\Fonts\arial.ttf",
-    ];
+    let ui_candidates: &[&str] = if cfg!(windows) {
+        &[
+            r"C:\Windows\Fonts\segoeui.ttf",
+            r"C:\Windows\Fonts\SegUIVar.ttf",
+            r"C:\Windows\Fonts\arial.ttf",
+        ]
+    } else if cfg!(target_os = "macos") {
+        &[
+            "/System/Library/Fonts/SFNS.ttf",
+            "/System/Library/Fonts/Supplemental/Arial.ttf",
+            "/Library/Fonts/Arial.ttf",
+        ]
+    } else {
+        &[
+            "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/TTF/DejaVuSans.ttf",
+        ]
+    };
     for path in ui_candidates {
         if let Ok(bytes) = std::fs::read(path) {
             fonts
                 .font_data
-                .insert("win_ui".to_owned(), FontData::from_owned(bytes).into());
+                .insert("sys_ui".to_owned(), FontData::from_owned(bytes).into());
             fonts
                 .families
                 .entry(FontFamily::Proportional)
                 .or_default()
-                .insert(0, "win_ui".to_owned());
+                .insert(0, "sys_ui".to_owned());
             break;
         }
     }
 
-    let mono_candidates = [
-        r"C:\Windows\Fonts\CascadiaMono.ttf",
-        r"C:\Windows\Fonts\consola.ttf",
-    ];
+    let mono_candidates: &[&str] = if cfg!(windows) {
+        &[
+            r"C:\Windows\Fonts\CascadiaMono.ttf",
+            r"C:\Windows\Fonts\consola.ttf",
+        ]
+    } else if cfg!(target_os = "macos") {
+        &[
+            "/System/Library/Fonts/Supplemental/Courier New.ttf",
+            "/System/Library/Fonts/Monaco.ttf",
+        ]
+    } else {
+        &[
+            "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+            "/usr/share/fonts/truetype/noto/NotoSansMono-Regular.ttf",
+            "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
+        ]
+    };
     for path in mono_candidates {
         if let Ok(bytes) = std::fs::read(path) {
             fonts
                 .font_data
-                .insert("win_mono".to_owned(), FontData::from_owned(bytes).into());
+                .insert("sys_mono".to_owned(), FontData::from_owned(bytes).into());
             fonts
                 .families
                 .entry(FontFamily::Monospace)
                 .or_default()
-                .insert(0, "win_mono".to_owned());
+                .insert(0, "sys_mono".to_owned());
             break;
         }
     }

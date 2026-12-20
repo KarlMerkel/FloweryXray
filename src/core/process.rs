@@ -158,8 +158,13 @@ where
         ));
     }
     if mode == TunnelMode::Tun2Proxy {
-        if !paths.tun2proxy_exe().exists() || !paths.wintun_dll().exists() {
-            return Err("wintun.dll / tun2proxy-bin.exe not found (скачай в «Настройки → Ядра»)".into());
+        let missing = if cfg!(windows) {
+            !paths.tun2proxy_exe().exists() || !paths.wintun_dll().exists()
+        } else {
+            !paths.tun2proxy_exe().exists()
+        };
+        if missing {
+            return Err("wintun.dll / tun2proxy-bin not found (скачай в «Настройки → Ядра»)".into());
         }
     }
 
@@ -456,7 +461,24 @@ pub fn kill_stale_core_processes(logger: &AppLogger) -> usize {
     }
     #[cfg(not(windows))]
     {
-        let _ = logger;
-        0
+        let targets = ["xray", "sing-box", "tun2proxy-bin"];
+        let mut killed = 0usize;
+        for name in targets {
+            let out = std::process::Command::new("pkill")
+                .args(["-9", "-x", name])
+                .output();
+            if let Ok(o) = out {
+                if o.status.success() {
+                    killed += 1;
+                    logger.warn(
+                        LogCategory::Windows,
+                        "Зачистка процессов",
+                        format!("Остановлен зависший процесс {name}"),
+                        None,
+                    );
+                }
+            }
+        }
+        killed
     }
 }

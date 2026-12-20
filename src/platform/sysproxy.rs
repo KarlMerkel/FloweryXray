@@ -243,10 +243,153 @@ fn notify_inet_change() {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+pub fn enable_system_proxy(http_port: u16, backup_path: &Path, logger: &AppLogger) -> Result<(), String> {
+    let service = macos_active_service().ok_or("Не найден активный сетевой сервис macOS")?;
+    if !backup_path.exists() {
+        let _ = fs::write(
+            backup_path,
+            serde_json::json!({ "service": service }).to_string(),
+        );
+    }
+    let port_str = http_port.to_string();
+    for args in [
+        vec!["-setwebproxy", &service, "127.0.0.1", &port_str],
+        vec!["-setsecurewebproxy", &service, "127.0.0.1", &port_str],
+        vec!["-setwebproxystate", &service, "on"],
+        vec!["-setsecurewebproxystate", &service, "on"],
+    ] {
+        let status = std::process::Command::new("networksetup")
+            .args(args)
+            .status()
+            .map_err(|e| format!("networksetup: {e}"))?;
+        if !status.success() {
+            return Err(format!("networksetup завершился с ошибкой для {service}"));
+        }
+    }
+    logger.info(
+        LogCategory::Proxy,
+        "Системный прокси включён",
+        format!("macOS ({service}) → 127.0.0.1:{http_port}"),
+        None,
+    );
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+pub fn restore_system_proxy(backup_path: &Path, logger: &AppLogger) {
+    let service = fs::read_to_string(backup_path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .and_then(|v| v["service"].as_str().map(str::to_string))
+        .or_else(macos_active_service);
+    if let Some(svc) = service {
+        for flag in ["-setwebproxystate", "-setsecurewebproxystate"] {
+            let _ = std::process::Command::new("networksetup")
+                .args([flag, &svc, "off"])
+                .status();
+        }
+        let _ = fs::remove_file(backup_path);
+        logger.info(
+            LogCategory::Proxy,
+            "Системный прокси восстановлен",
+            format!("Отключён прокси macOS ({svc})"),
+            None,
+        );
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn macos_active_service() -> Option<String> {
+    let out = std::process::Command::new("networksetup")
+        .arg("-listallnetworkservices")
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let services: Vec<String> = text
+        .lines()
+        .skip(1)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.starts_with('*'))
+        .map(str::to_string)
+        .collect();
+    services
+        .iter()
+        .find(|s| s.contains("Wi-Fi") || s.contains("Ethernet"))
+        .cloned()
+        .or_else(|| services.into_iter().next())
+}
+
+#[cfg(target_os = "linux")]
+pub fn enable_system_proxy(http_port: u16, backup_path: &Path, logger: &AppLogger) -> Result<(), String> {
+    if !backup_path.exists() {
+        let prev_mode = gsettings_get("org.gnome.system.proxy", "mode").unwrap_or_else(|| "'none'".into());
+        let _ = fs::write(backup_path, serde_json::json!({ "mode": prev_mode }).to_string());
+    }
+    let port_str = http_port.to_string();
+    let cmds = [
+        ("org.gnome.system.proxy", "mode", "manual"),
+        ("org.gnome.system.proxy.http", "host", "127.0.0.1"),
+        ("org.gnome.system.proxy.http", "port", &port_str),
+        ("org.gnome.system.proxy.https", "host", "127.0.0.1"),
+        ("org.gnome.system.proxy.https", "port", &port_str),
+    ];
+    for (schema, key, val) in cmds {
+        let ok = std::process::Command::new("gsettings")
+            .args(["set", schema, key, val])
+            .status()
+            .is_ok_and(|s| s.success());
+        if !ok {
+            return Err("Не удалось применить системный прокси через gsettings (GNOME)".into());
+        }
+    }
+    logger.info(
+        LogCategory::Proxy,
+        "Системный прокси включён",
+        format!("GNOME gsettings → 127.0.0.1:{http_port}"),
+        None,
+    );
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+pub fn restore_system_proxy(backup_path: &Path, logger: &AppLogger) {
+    let mode = fs::read_to_string(backup_path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .and_then(|v| v["mode"].as_str().map(str::to_string))
+        .unwrap_or_else(|| "none".into());
+    let mode_clean = mode.trim_matches('\'');
+    let ok = std::process::Command::new("gsettings")
+        .args(["set", "org.gnome.system.proxy", "mode", mode_clean])
+        .status()
+        .is_ok_and(|s| s.success());
+    let _ = fs::remove_file(backup_path);
+    if ok {
+        logger.info(
+            LogCategory::Proxy,
+            "Системный прокси восстановлен",
+            format!("GNOME mode={mode_clean}"),
+            None,
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn gsettings_get(schema: &str, key: &str) -> Option<String> {
+    let out = std::process::Command::new("gsettings")
+        .args(["get", schema, key])
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub fn enable_system_proxy(_http_port: u16, _backup_path: &Path, _logger: &AppLogger) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub fn restore_system_proxy(_backup_path: &Path, _logger: &AppLogger) {}

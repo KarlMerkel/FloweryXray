@@ -19,9 +19,16 @@ impl CoreKind {
     }
 
     pub fn exe_name(self) -> &'static str {
-        match self {
-            CoreKind::Xray => "xray.exe",
-            CoreKind::SingBox => "sing-box.exe",
+        if cfg!(windows) {
+            match self {
+                CoreKind::Xray => "xray.exe",
+                CoreKind::SingBox => "sing-box.exe",
+            }
+        } else {
+            match self {
+                CoreKind::Xray => "xray",
+                CoreKind::SingBox => "sing-box",
+            }
         }
     }
 }
@@ -420,7 +427,13 @@ impl Default for AppSettings {
             use_proxy_for_updates: false,
             log_level_min: "Trace".into(),
             active_server_id: None,
-            tun_interface_name: "FloweryTUN".into(),
+            tun_interface_name: if cfg!(target_os = "macos") {
+                "utun233".into()
+            } else if cfg!(target_os = "linux") {
+                "flowerytun0".into()
+            } else {
+                "FloweryTUN".into()
+            },
             allow_insecure_default: false,
         }
     }
@@ -506,10 +519,23 @@ pub struct AppPaths {
 
 impl AppPaths {
     pub fn resolve() -> Self {
-        let base = std::env::var_os("APPDATA")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("."));
-        let root = base.join("FloweryXray");
+        let root = if cfg!(windows) {
+            std::env::var_os("APPDATA")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("."))
+                .join("FloweryXray")
+        } else if cfg!(target_os = "macos") {
+            std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("."))
+                .join("Library/Application Support/FloweryXray")
+        } else {
+            std::env::var_os("XDG_CONFIG_HOME")
+                .map(PathBuf::from)
+                .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+                .unwrap_or_else(|| PathBuf::from("."))
+                .join("flowery-xray")
+        };
         let paths = Self {
             bin_dir: root.join("bin"),
             run_dir: root.join("run"),
@@ -525,15 +551,16 @@ impl AppPaths {
     }
 
     pub fn xray_exe(&self) -> PathBuf {
-        self.bin_dir.join("xray.exe")
+        self.bin_dir.join(if cfg!(windows) { "xray.exe" } else { "xray" })
     }
 
     pub fn singbox_exe(&self) -> PathBuf {
-        self.bin_dir.join("sing-box.exe")
+        self.bin_dir.join(if cfg!(windows) { "sing-box.exe" } else { "sing-box" })
     }
 
     pub fn tun2proxy_exe(&self) -> PathBuf {
-        self.bin_dir.join("tun2proxy-bin.exe")
+        self.bin_dir
+            .join(if cfg!(windows) { "tun2proxy-bin.exe" } else { "tun2proxy-bin" })
     }
 
     pub fn wintun_dll(&self) -> PathBuf {

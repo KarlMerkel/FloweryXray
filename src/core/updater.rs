@@ -90,17 +90,52 @@ async fn resolve_latest_tag(owner: &str, repo: &str, proxy_url: Option<&str>) ->
 fn direct_asset_urls(kind: ComponentKind, tag: &str) -> Vec<(String, String)> {
     let (owner, repo) = repo_for(kind);
     let base = format!("https://github.com/{owner}/{repo}/releases/download/{tag}");
+    let is_arm64 = cfg!(target_arch = "aarch64");
     match kind {
-        ComponentKind::Xray => vec![("Xray-windows-64.zip".into(), format!("{base}/Xray-windows-64.zip"))],
+        ComponentKind::Xray => {
+            let fname = if cfg!(windows) {
+                if is_arm64 { "Xray-windows-arm64-v8a.zip" } else { "Xray-windows-64.zip" }
+            } else if cfg!(target_os = "macos") {
+                if is_arm64 { "Xray-macos-arm64-v8a.zip" } else { "Xray-macos-64.zip" }
+            } else if is_arm64 {
+                "Xray-linux-arm64-v8a.zip"
+            } else {
+                "Xray-linux-64.zip"
+            };
+            vec![(fname.into(), format!("{base}/{fname}"))]
+        }
         ComponentKind::SingBox => {
             let ver = tag.strip_prefix('v').unwrap_or(tag);
-            let fname = format!("sing-box-{ver}-windows-amd64.zip");
+            let arch = if is_arm64 { "arm64" } else { "amd64" };
+            let fname = if cfg!(windows) {
+                format!("sing-box-{ver}-windows-{arch}.zip")
+            } else if cfg!(target_os = "macos") {
+                format!("sing-box-{ver}-darwin-{arch}.tar.gz")
+            } else {
+                format!("sing-box-{ver}-linux-{arch}.tar.gz")
+            };
             vec![(fname.clone(), format!("{base}/{fname}"))]
         }
-        ComponentKind::Tun2Proxy => vec![(
-            "tun2proxy-x86_64-pc-windows-msvc.zip".into(),
-            format!("{base}/tun2proxy-x86_64-pc-windows-msvc.zip"),
-        )],
+        ComponentKind::Tun2Proxy => {
+            let fname = if cfg!(windows) {
+                if is_arm64 {
+                    "tun2proxy-aarch64-pc-windows-msvc.zip"
+                } else {
+                    "tun2proxy-x86_64-pc-windows-msvc.zip"
+                }
+            } else if cfg!(target_os = "macos") {
+                if is_arm64 {
+                    "tun2proxy-aarch64-apple-darwin.zip"
+                } else {
+                    "tun2proxy-x86_64-apple-darwin.zip"
+                }
+            } else if is_arm64 {
+                "tun2proxy-aarch64-unknown-linux-gnu.zip"
+            } else {
+                "tun2proxy-x86_64-unknown-linux-gnu.zip"
+            };
+            vec![(fname.into(), format!("{base}/{fname}"))]
+        }
         ComponentKind::GeoData => vec![
             ("geoip.dat".into(), format!("{base}/geoip.dat")),
             ("geosite.dat".into(), format!("{base}/geosite.dat")),
@@ -141,10 +176,15 @@ fn read_exe_version(exe: &Path, args: &[&str]) -> Option<String> {
 }
 
 pub fn has_required_binaries(paths: &AppPaths) -> (bool, bool, bool, bool) {
+    let tun2_ok = if cfg!(windows) {
+        paths.tun2proxy_exe().exists() && paths.wintun_dll().exists()
+    } else {
+        paths.tun2proxy_exe().exists()
+    };
     (
         paths.xray_exe().exists(),
         paths.singbox_exe().exists(),
-        paths.tun2proxy_exe().exists() && paths.wintun_dll().exists(),
+        tun2_ok,
         paths.geoip_dat().exists() && paths.geosite_dat().exists(),
     )
 }
@@ -264,7 +304,12 @@ pub async fn download_component(
         None,
     );
 
-    extract_component_zip(kind, &data, &paths.bin_dir).map_err(|e| {
+    let extract_res = if asset_name.ends_with(".tar.gz") {
+        extract_component_targz(kind, &data, &paths.bin_dir)
+    } else {
+        extract_component_zip(kind, &data, &paths.bin_dir)
+    };
+    extract_res.map_err(|e| {
         logger.error(LogCategory::Updater, "Ошибка распаковки", &e, None);
         send(&e, 0, None, true, Some(e.clone()), None);
         e
@@ -327,9 +372,9 @@ fn extract_component_zip(kind: ComponentKind, zip_bytes: &[u8], bin_dir: &Path) 
     let mut archive = zip::ZipArchive::new(cursor).map_err(|e| format!("Повреждённый ZIP-архив: {e}"))?;
 
     let wanted: &[&str] = match kind {
-        ComponentKind::Xray => &["xray.exe", "geoip.dat", "geosite.dat", "wintun.dll"],
-        ComponentKind::SingBox => &["sing-box.exe"],
-        ComponentKind::Tun2Proxy => &["tun2proxy-bin.exe", "wintun.dll"],
+        ComponentKind::Xray => &["xray.exe", "xray", "geoip.dat", "geosite.dat", "wintun.dll"],
+        ComponentKind::SingBox => &["sing-box.exe", "sing-box"],
+        ComponentKind::Tun2Proxy => &["tun2proxy-bin.exe", "tun2proxy-bin", "wintun.dll"],
         ComponentKind::GeoData => &["geoip.dat", "geosite.dat"],
     };
 
@@ -359,6 +404,7 @@ fn extract_component_zip(kind: ComponentKind, zip_bytes: &[u8], bin_dir: &Path) 
         fs::rename(&tmp, &dest).map_err(|e| {
             format!("Не удалось заменить {} (возможно, ядро запущено): {e}", dest.display())
         })?;
+        mark_executable(&dest);
         extracted += 1;
     }
 
@@ -366,4 +412,84 @@ fn extract_component_zip(kind: ComponentKind, zip_bytes: &[u8], bin_dir: &Path) 
         return Err("В архиве не найдены нужные исполняемые файлы".into());
     }
     Ok(())
+}
+
+fn extract_component_targz(kind: ComponentKind, bytes: &[u8], bin_dir: &Path) -> Result<(), String> {
+    let _ = fs::create_dir_all(bin_dir);
+    let tmp_tar = bin_dir.join("_download.tar.gz");
+    let tmp_dir = bin_dir.join("_extract_tmp");
+    let _ = fs::remove_dir_all(&tmp_dir);
+    fs::create_dir_all(&tmp_dir).map_err(|e| format!("Не удалось создать временную папку: {e}"))?;
+    fs::write(&tmp_tar, bytes).map_err(|e| format!("Не удалось сохранить архив: {e}"))?;
+
+    let status = std::process::Command::new("tar")
+        .args(["-xzf"])
+        .arg(&tmp_tar)
+        .arg("-C")
+        .arg(&tmp_dir)
+        .status()
+        .map_err(|e| format!("Не удалось запустить tar: {e}"))?;
+    let _ = fs::remove_file(&tmp_tar);
+    if !status.success() {
+        let _ = fs::remove_dir_all(&tmp_dir);
+        return Err("Ошибка распаковки tar.gz архива".into());
+    }
+
+    let wanted: &[&str] = match kind {
+        ComponentKind::SingBox => &["sing-box"],
+        ComponentKind::Xray => &["xray", "geoip.dat", "geosite.dat"],
+        ComponentKind::Tun2Proxy => &["tun2proxy-bin"],
+        ComponentKind::GeoData => &["geoip.dat", "geosite.dat"],
+    };
+
+    let mut extracted = 0usize;
+    let mut stack = vec![tmp_dir.clone()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else { continue };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                stack.push(p);
+                continue;
+            }
+            let fname = p
+                .file_name()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_default();
+            if wanted.iter().any(|w| w.eq_ignore_ascii_case(&fname)) {
+                let dest = bin_dir.join(&fname);
+                let _ = fs::remove_file(&dest);
+                fs::rename(&p, &dest)
+                    .or_else(|_| fs::copy(&p, &dest).map(|_| ()))
+                    .map_err(|e| format!("Не удалось установить {fname}: {e}"))?;
+                mark_executable(&dest);
+                extracted += 1;
+            }
+        }
+    }
+    let _ = fs::remove_dir_all(&tmp_dir);
+    if extracted == 0 {
+        return Err("В tar.gz архиве не найдены нужные файлы".into());
+    }
+    Ok(())
+}
+
+fn mark_executable(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let name = path
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_default();
+        if !name.ends_with(".dat") && !name.ends_with(".dll") {
+            if let Ok(meta) = fs::metadata(path) {
+                let mut perms = meta.permissions();
+                perms.set_mode(0o755);
+                let _ = fs::set_permissions(path, perms);
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = path;
 }

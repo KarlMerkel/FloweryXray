@@ -59,7 +59,64 @@ fn utf16_z(buf: &[u16]) -> String {
     String::from_utf16_lossy(&buf[..len])
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+pub fn read_tun_counters(interface_name: &str) -> Option<TunByteCounters> {
+    let text = std::fs::read_to_string("/proc/net/dev").ok()?;
+    let needle = interface_name.to_lowercase();
+    let mut fallback = None;
+    for line in text.lines().skip(2) {
+        let (iface, rest) = line.split_once(':')?;
+        let name = iface.trim().to_lowercase();
+        let cols: Vec<&str> = rest.split_whitespace().collect();
+        if cols.len() < 9 {
+            continue;
+        }
+        let rx = cols[0].parse::<u64>().ok()?;
+        let tx = cols[8].parse::<u64>().ok()?;
+        let counters = TunByteCounters { rx_bytes: rx, tx_bytes: tx };
+        if (!needle.is_empty() && name == needle) || name.contains("flowerytun") {
+            return Some(counters);
+        }
+        if (name.starts_with("tun") || name.starts_with("utun")) && fallback.is_none() {
+            fallback = Some(counters);
+        }
+    }
+    fallback
+}
+
+#[cfg(target_os = "macos")]
+pub fn read_tun_counters(interface_name: &str) -> Option<TunByteCounters> {
+    let out = std::process::Command::new("netstat")
+        .args(["-ib"])
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let needle = interface_name.to_lowercase();
+    let mut fallback = None;
+    for line in text.lines().skip(1) {
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        if cols.len() < 10 {
+            continue;
+        }
+        let name = cols[0].to_lowercase();
+        if !name.starts_with("utun") && !name.contains(&needle) {
+            continue;
+        }
+        // На macOS `netstat -ib` с Link-строкой: Name Mtu Network Address Ipkts Ierrs Ibytes Opkts Oerrs Obytes
+        if let (Ok(ibytes), Ok(obytes)) = (cols[6].parse::<u64>(), cols[9].parse::<u64>()) {
+            let c = TunByteCounters { rx_bytes: ibytes, tx_bytes: obytes };
+            if !needle.is_empty() && name == needle {
+                return Some(c);
+            }
+            if fallback.is_none() && (ibytes > 0 || obytes > 0) {
+                fallback = Some(c);
+            }
+        }
+    }
+    fallback
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 pub fn read_tun_counters(_interface_name: &str) -> Option<TunByteCounters> {
     None
 }

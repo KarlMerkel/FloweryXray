@@ -16,8 +16,19 @@ impl DeviceIdentity {
         let digest = hasher.finalize();
         let hwid: String = digest.iter().take(12).map(|b| format!("{b:02x}")).collect();
 
-        let os_version = read_os_version().unwrap_or_else(|| "Windows 11".into());
-        let device_model = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Windows-PC".into());
+        let os_version = read_os_version().unwrap_or_else(|| {
+            if cfg!(target_os = "macos") {
+                "macOS".into()
+            } else if cfg!(target_os = "linux") {
+                "Linux".into()
+            } else {
+                "Windows 11".into()
+            }
+        });
+        let device_model = std::env::var("COMPUTERNAME")
+            .or_else(|_| std::env::var("HOSTNAME"))
+            .or_else(|_| std::fs::read_to_string("/etc/hostname").map(|s| s.trim().to_string()))
+            .unwrap_or_else(|_| "Desktop".into());
 
         Self {
             hwid,
@@ -94,12 +105,60 @@ fn read_reg_string(
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn read_machine_guid() -> Option<String> {
+    let out = std::process::Command::new("ioreg")
+        .args(["-rd1", "-c", "IOPlatformExpertDevice"])
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    for line in text.lines() {
+        if line.contains("IOPlatformUUID") {
+            let val = line.split('"').nth(3)?;
+            if !val.is_empty() {
+                return Some(val.to_string());
+            }
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "macos")]
+fn read_os_version() -> Option<String> {
+    let out = std::process::Command::new("sw_vers")
+        .arg("-productVersion")
+        .output()
+        .ok()?;
+    let ver = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (!ver.is_empty()).then(|| format!("macOS {ver}"))
+}
+
+#[cfg(target_os = "linux")]
+fn read_machine_guid() -> Option<String> {
+    std::fs::read_to_string("/etc/machine-id")
+        .or_else(|_| std::fs::read_to_string("/var/lib/dbus/machine-id"))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+#[cfg(target_os = "linux")]
+fn read_os_version() -> Option<String> {
+    let text = std::fs::read_to_string("/etc/os-release").ok()?;
+    for line in text.lines() {
+        if let Some(v) = line.strip_prefix("PRETTY_NAME=") {
+            return Some(v.trim_matches('"').to_string());
+        }
+    }
+    Some("Linux".into())
+}
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 fn read_machine_guid() -> Option<String> {
     None
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 fn read_os_version() -> Option<String> {
     None
 }
