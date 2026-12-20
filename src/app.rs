@@ -21,14 +21,14 @@ use crate::core::subscription::{fetch_subscription, SubscriptionFetchResult, UA_
 use crate::core::updater::{detect_installed_versions, download_component, UpdateProgress};
 use crate::core::uri_parser::parse_uri;
 use crate::mascot::MascotTextures;
-use crate::platform::dwm::{apply_window_glass, extract_hwnd};
+use crate::platform::dwm::{apply_window_glass, extract_hwnd, hide_window, show_and_focus_window};
 use crate::platform::hotkey::HotkeyController;
 use crate::platform::hwid::DeviceIdentity;
 use crate::platform::is_elevated;
 use crate::platform::netstats::{read_tun_counters, TunByteCounters};
 use crate::platform::power::{PowerEvent, PowerMonitor};
 use crate::platform::sysproxy::{enable_system_proxy, restore_system_proxy};
-use crate::platform::tray::{AppTray, TrayCommand, TrayStatus};
+use crate::platform::tray::{AppTray, TrayCallbacks, TrayCommand, TrayStatus};
 use crate::storage::{load_state, save_state};
 use crate::theme::{apply_theme, setup_fonts, Palette};
 use crate::ui::Page;
@@ -205,7 +205,21 @@ impl FloweryApp {
         let device = DeviceIdentity::load();
         let (tx, rx) = mpsc::unbounded_channel();
 
-        let tray = match AppTray::new() {
+        let running_tunnel = Arc::new(Mutex::new(None));
+        let hwnd_raw = cc
+            .window_handle()
+            .ok()
+            .and_then(|h| extract_hwnd(h));
+        let tray_hwnd = Arc::new(std::sync::atomic::AtomicIsize::new(hwnd_raw.unwrap_or(0)));
+
+        let tray = match AppTray::new(TrayCallbacks {
+            ctx: cc.egui_ctx.clone(),
+            hwnd: tray_hwnd,
+            sysproxy_backup: paths.sysproxy_backup.clone(),
+            running_tunnel: running_tunnel.clone(),
+            rt: rt.clone(),
+            logger: logger.clone(),
+        }) {
             Ok(t) => Some(t),
             Err(e) => {
                 logger.warn(LogCategory::Windows, "Трей", "Не удалось создать иконку трея", Some(e));
@@ -245,11 +259,6 @@ impl FloweryApp {
             }
         };
 
-        let hwnd_raw = cc
-            .window_handle()
-            .ok()
-            .and_then(|h| extract_hwnd(h));
-
         let mut app = Self {
             rt,
             paths,
@@ -265,7 +274,7 @@ impl FloweryApp {
             connect_started: None,
             last_connect_elapsed_ms: None,
             active_rtt_ms: None,
-            running_tunnel: Arc::new(Mutex::new(None)),
+            running_tunnel,
             tx,
             rx,
             server_search: String::new(),
@@ -1376,6 +1385,9 @@ impl FloweryApp {
         for cmd in tray_cmds {
             match cmd {
                 TrayCommand::ShowWindow => {
+                    if let Some(hwnd) = self.hwnd_raw {
+                        show_and_focus_window(hwnd);
+                    }
                     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
@@ -1386,11 +1398,13 @@ impl FloweryApp {
                 }
                 TrayCommand::OpenLogs => {
                     self.page = Page::Logs;
+                    if let Some(hwnd) = self.hwnd_raw {
+                        show_and_focus_window(hwnd);
+                    }
                     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                 }
                 TrayCommand::Quit => {
-                    self.logger.info(LogCategory::App, "Выход", "Запрошен выход из меню трея", None);
                     self.allow_exit = true;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
@@ -1527,16 +1541,23 @@ impl eframe::App for FloweryApp {
                 self.hwnd_raw = frame.window_handle().ok().and_then(|h| extract_hwnd(h));
             }
             if let Some(hwnd) = self.hwnd_raw {
+                if let Some(tray) = &self.tray {
+                    tray.set_hwnd(hwnd);
+                }
                 apply_window_glass(hwnd, self.data.settings.theme, &self.logger);
                 self.dwm_applied = true;
             }
         }
 
-        // Перехват закрытия -> сворачивание в трей
+        // Перехват закрытия -> сворачивание в трей (через Win32 SW_HIDE, чтобы не ломать цикл событий)
         if ctx.input(|i| i.viewport().close_requested()) {
             if self.data.settings.close_to_tray && !self.allow_exit && self.tray.is_some() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                if let Some(hwnd) = self.hwnd_raw {
+                    hide_window(hwnd);
+                } else {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                }
                 self.logger.trace(LogCategory::Windows, "Трей", "Окно свёрнуто в трей");
             } else {
                 // Синхронная зачистка при окончательном выходе

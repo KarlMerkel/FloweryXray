@@ -1,5 +1,16 @@
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::{mpsc, Arc};
+use std::time::Duration;
+
+use tokio::sync::Mutex;
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
-use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
+use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
+
+use crate::core::logger::{AppLogger, LogCategory};
+use crate::core::process::RunningTunnel;
+use crate::platform::dwm::show_and_focus_window;
+use crate::platform::sysproxy::restore_system_proxy;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayStatus {
@@ -17,17 +28,24 @@ pub enum TrayCommand {
     Quit,
 }
 
+pub struct TrayCallbacks {
+    pub ctx: egui::Context,
+    pub hwnd: Arc<AtomicIsize>,
+    pub sysproxy_backup: PathBuf,
+    pub running_tunnel: Arc<Mutex<Option<RunningTunnel>>>,
+    pub rt: tokio::runtime::Handle,
+    pub logger: AppLogger,
+}
+
 pub struct AppTray {
     tray: TrayIcon,
-    id_show: tray_icon::menu::MenuId,
-    id_toggle: tray_icon::menu::MenuId,
-    id_logs: tray_icon::menu::MenuId,
-    id_quit: tray_icon::menu::MenuId,
+    rx: mpsc::Receiver<TrayCommand>,
+    hwnd: Arc<AtomicIsize>,
     current_status: TrayStatus,
 }
 
 impl AppTray {
-    pub fn new() -> Result<Self, String> {
+    pub fn new(cb: TrayCallbacks) -> Result<Self, String> {
         let menu = Menu::new();
         let show = MenuItem::new("Открыть FloweryXray", true, None);
         let toggle = MenuItem::new("Подключить / Отключить", true, None);
@@ -49,14 +67,92 @@ impl AppTray {
             .build()
             .map_err(|e| format!("Ошибка создания иконки трея: {e}"))?;
 
+        let (tx, rx) = mpsc::channel();
+        let id_show = show.id().clone();
+        let id_toggle = toggle.id().clone();
+        let id_logs = logs.id().clone();
+        let id_quit = quit.id().clone();
+
+        let hwnd_menu = cb.hwnd.clone();
+        let ctx_menu = cb.ctx.clone();
+        let tx_menu = tx.clone();
+        let backup = cb.sysproxy_backup;
+        let tunnel_slot = cb.running_tunnel;
+        let rt = cb.rt;
+        let logger = cb.logger;
+
+        // Обрабатываем клики меню трея сразу в системном обработчике — работает даже
+        // когда окно скрыто и eframe/winit приостановил цикл отрисовки update().
+        MenuEvent::set_event_handler(Some(move |ev: MenuEvent| {
+            let hwnd_val = hwnd_menu.load(Ordering::SeqCst);
+            if ev.id == id_show {
+                show_and_focus_window(hwnd_val);
+                let _ = tx_menu.send(TrayCommand::ShowWindow);
+                ctx_menu.request_repaint();
+            } else if ev.id == id_logs {
+                let _ = tx_menu.send(TrayCommand::OpenLogs);
+                show_and_focus_window(hwnd_val);
+                ctx_menu.request_repaint();
+            } else if ev.id == id_toggle {
+                let _ = tx_menu.send(TrayCommand::ToggleConnect);
+                ctx_menu.request_repaint();
+            } else if ev.id == id_quit {
+                logger.info(LogCategory::App, "Выход", "Запрошен выход из меню трея", None);
+                let _ = tx_menu.send(TrayCommand::Quit);
+                // Гарантированная чистая остановка ядра и восстановление системного прокси
+                // прямо здесь, не дожидаясь кадра скрытого окна.
+                let backup = backup.clone();
+                let tunnel_slot = tunnel_slot.clone();
+                let rt = rt.clone();
+                let logger = logger.clone();
+                std::thread::spawn(move || {
+                    restore_system_proxy(&backup, &logger);
+                    rt.block_on(async move {
+                        let _ = tokio::time::timeout(Duration::from_secs(2), async {
+                            if let Some(mut t) = tunnel_slot.lock().await.take() {
+                                t.stop(&logger).await;
+                            }
+                        })
+                        .await;
+                    });
+                    std::process::exit(0);
+                });
+            }
+        }));
+
+        // Левый клик или двойной клик по иконке трея сразу открывает окно
+        let hwnd_icon = cb.hwnd.clone();
+        let ctx_icon = cb.ctx;
+        TrayIconEvent::set_event_handler(Some(move |ev: TrayIconEvent| {
+            let should_open = matches!(
+                ev,
+                TrayIconEvent::Click {
+                    button: MouseButton::Left,
+                    button_state: MouseButtonState::Up,
+                    ..
+                } | TrayIconEvent::DoubleClick {
+                    button: MouseButton::Left,
+                    ..
+                }
+            );
+            if should_open {
+                let hwnd_val = hwnd_icon.load(Ordering::SeqCst);
+                show_and_focus_window(hwnd_val);
+                let _ = tx.send(TrayCommand::ShowWindow);
+                ctx_icon.request_repaint();
+            }
+        }));
+
         Ok(Self {
             tray,
-            id_show: show.id().clone(),
-            id_toggle: toggle.id().clone(),
-            id_logs: logs.id().clone(),
-            id_quit: quit.id().clone(),
+            rx,
+            hwnd: cb.hwnd,
             current_status: TrayStatus::Disconnected,
         })
+    }
+
+    pub fn set_hwnd(&self, hwnd_raw: isize) {
+        self.hwnd.store(hwnd_raw, Ordering::SeqCst);
     }
 
     pub fn set_status(&mut self, status: TrayStatus, tooltip: &str) {
@@ -70,18 +166,7 @@ impl AppTray {
     }
 
     pub fn poll_command(&self) -> Option<TrayCommand> {
-        if let Ok(ev) = MenuEvent::receiver().try_recv() {
-            if ev.id == self.id_show {
-                return Some(TrayCommand::ShowWindow);
-            } else if ev.id == self.id_toggle {
-                return Some(TrayCommand::ToggleConnect);
-            } else if ev.id == self.id_logs {
-                return Some(TrayCommand::OpenLogs);
-            } else if ev.id == self.id_quit {
-                return Some(TrayCommand::Quit);
-            }
-        }
-        None
+        self.rx.try_recv().ok()
     }
 }
 

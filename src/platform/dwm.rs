@@ -101,3 +101,41 @@ pub fn extract_hwnd(handle: raw_window_handle::WindowHandle<'_>) -> Option<isize
         _ => None,
     }
 }
+
+#[cfg(windows)]
+pub fn show_and_focus_window(hwnd_raw: isize) {
+    use std::ffi::c_void;
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOW,
+    };
+    if hwnd_raw == 0 {
+        return;
+    }
+    let hwnd = HWND(hwnd_raw as *mut c_void);
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_SHOW);
+        let _ = ShowWindow(hwnd, SW_RESTORE);
+        let _ = SetForegroundWindow(hwnd);
+    }
+}
+
+#[cfg(windows)]
+pub fn hide_window(hwnd_raw: isize) {
+    use std::ffi::c_void;
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
+    if hwnd_raw == 0 {
+        return;
+    }
+    let hwnd = HWND(hwnd_raw as *mut c_void);
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_HIDE);
+    }
+}
+
+#[cfg(not(windows))]
+pub fn show_and_focus_window(_hwnd_raw: isize) {}
+
+#[cfg(not(windows))]
+pub fn hide_window(_hwnd_raw: isize) {}
