@@ -20,6 +20,7 @@ use crate::core::process::{kill_stale_core_processes, start_tunnel, RunningTunne
 use crate::core::subscription::{fetch_subscription, SubscriptionFetchResult, UA_PRESETS};
 use crate::core::updater::{detect_installed_versions, download_component, UpdateProgress};
 use crate::core::uri_parser::parse_uri;
+use crate::mascot::MascotTextures;
 use crate::platform::dwm::{apply_window_glass, extract_hwnd};
 use crate::platform::hotkey::HotkeyController;
 use crate::platform::hwid::DeviceIdentity;
@@ -128,6 +129,7 @@ pub struct FloweryApp {
     pub update_progress: HashMap<ComponentKind, UpdateProgress>,
 
     pub toast_msg: Option<(String, Instant)>,
+    pub mascot: MascotTextures,
     pub dwm_applied: bool,
     pub hwnd_raw: Option<isize>,
     pub tray: Option<AppTray>,
@@ -299,6 +301,7 @@ impl FloweryApp {
             ping_cancel: Arc::new(AtomicBool::new(false)),
             update_progress: HashMap::new(),
             toast_msg: None,
+            mascot: MascotTextures::default(),
             dwm_applied: false,
             hwnd_raw,
             tray,

@@ -4,6 +4,7 @@ mod app;
 mod core;
 mod flags;
 mod icons;
+mod mascot;
 mod platform;
 mod storage;
 mod theme;
@@ -13,7 +14,8 @@ use app::FloweryApp;
 use core::logger::AppLogger;
 use core::models::AppPaths;
 use platform::single_instance::SingleInstanceGuard;
-use platform::tray::make_status_rgba;
+
+const WINDOW_ICON_RGBA: &[u8] = include_bytes!("../assets/icon_window.rgba");
 
 fn main() -> eframe::Result<()> {
     let _guard = SingleInstanceGuard::acquire("Global\\FloweryXray_SingleInstance");
@@ -30,11 +32,10 @@ fn main() -> eframe::Result<()> {
         .expect("Failed to create tokio runtime");
     let handle = rt.handle().clone();
 
-    let icon_rgba = make_status_rgba(32, [86, 182, 230, 255]);
     let icon = egui::IconData {
-        rgba: icon_rgba,
-        width: 32,
-        height: 32,
+        rgba: WINDOW_ICON_RGBA.to_vec(),
+        width: 64,
+        height: 64,
     };
 
     let start_minimized = std::env::args().any(|a| a == "--minimized");

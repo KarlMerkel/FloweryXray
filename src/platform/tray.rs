@@ -85,67 +85,17 @@ impl AppTray {
     }
 }
 
-/// Генерирует чистую 32×32 RGBA-иконку «оптического кольца» под цвет статуса (без внешних .ico файлов)
-pub fn make_status_rgba(size: usize, color: [u8; 4]) -> Vec<u8> {
-    let mut rgba = vec![0u8; size * size * 4];
-    let cx = (size as f32 - 1.0) / 2.0;
-    let cy = (size as f32 - 1.0) / 2.0;
-    let outer = size as f32 * 0.44;
-    let inner = size as f32 * 0.28;
-    let core_r = size as f32 * 0.14;
-
-    for y in 0..size {
-        for x in 0..size {
-            let dx = x as f32 - cx;
-            let dy = y as f32 - cy;
-            let d = (dx * dx + dy * dy).sqrt();
-            let idx = (y * size + x) * 4;
-
-            // Тёмный стеклянный диск + светлое кольцо + центральная точка статуса
-            let mut a = 0.0f32;
-            let mut rgb = [20u8, 22u8, 26u8];
-
-            if d <= outer + 0.8 {
-                let bg_alpha = ((outer + 0.8 - d) / 1.2).clamp(0.0, 1.0);
-                a = bg_alpha * 0.94;
-            }
-            // Внешний тонкий ободок
-            if d >= outer - 2.0 && d <= outer + 0.6 {
-                let ring = (1.0 - (d - (outer - 0.8)).abs() / 1.5).clamp(0.0, 1.0);
-                rgb = [
-                    (rgb[0] as f32 * (1.0 - ring) + color[0] as f32 * ring) as u8,
-                    (rgb[1] as f32 * (1.0 - ring) + color[1] as f32 * ring) as u8,
-                    (rgb[2] as f32 * (1.0 - ring) + color[2] as f32 * ring) as u8,
-                ];
-                a = a.max(ring);
-            }
-            // Внутренняя оптическая точка
-            if d <= core_r + 0.8 {
-                let dot = ((core_r + 0.8 - d) / 1.2).clamp(0.0, 1.0);
-                rgb = [
-                    (rgb[0] as f32 * (1.0 - dot) + color[0] as f32 * dot) as u8,
-                    (rgb[1] as f32 * (1.0 - dot) + color[1] as f32 * dot) as u8,
-                    (rgb[2] as f32 * (1.0 - dot) + color[2] as f32 * dot) as u8,
-                ];
-                a = a.max(dot);
-            }
-            let _ = inner;
-            rgba[idx] = rgb[0];
-            rgba[idx + 1] = rgb[1];
-            rgba[idx + 2] = rgb[2];
-            rgba[idx + 3] = (a * 255.0) as u8;
-        }
-    }
-    rgba
-}
+const TRAY_IDLE_RGBA: &[u8] = include_bytes!("../../assets/tray_idle.rgba");
+const TRAY_CONNECTING_RGBA: &[u8] = include_bytes!("../../assets/tray_connecting.rgba");
+const TRAY_CONNECTED_RGBA: &[u8] = include_bytes!("../../assets/tray_connected.rgba");
+const TRAY_ERROR_RGBA: &[u8] = include_bytes!("../../assets/tray_error.rgba");
 
 fn make_status_icon(status: TrayStatus) -> Result<Icon, String> {
-    let color = match status {
-        TrayStatus::Disconnected => [140, 145, 155, 255],
-        TrayStatus::Connecting => [86, 182, 230, 255],
-        TrayStatus::Connected => [76, 195, 138, 255],
-        TrayStatus::Error => [229, 72, 77, 255],
+    let bytes = match status {
+        TrayStatus::Disconnected => TRAY_IDLE_RGBA,
+        TrayStatus::Connecting => TRAY_CONNECTING_RGBA,
+        TrayStatus::Connected => TRAY_CONNECTED_RGBA,
+        TrayStatus::Error => TRAY_ERROR_RGBA,
     };
-    let rgba = make_status_rgba(32, color);
-    Icon::from_rgba(rgba, 32, 32).map_err(|e| format!("Ошибка генерации иконки: {e}"))
+    Icon::from_rgba(bytes.to_vec(), 32, 32).map_err(|e| format!("Ошибка загрузки иконки: {e}"))
 }

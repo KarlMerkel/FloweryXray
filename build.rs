@@ -1,5 +1,6 @@
 fn main() {
     println!("cargo:rerun-if-changed=assets/app.manifest");
+    println!("cargo:rerun-if-changed=assets/app.ico");
     println!("cargo:rerun-if-changed=app.rc");
     #[cfg(target_os = "windows")]
     {

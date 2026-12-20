@@ -10,6 +10,7 @@ use crate::core::models::{ConnectionPhase, CoreKind, TunnelMode};
 use crate::core::updater::has_required_binaries;
 use crate::flags::{draw_flag, split_flag_and_name};
 use crate::icons::{draw_icon, Icon};
+use crate::mascot::MascotState;
 use crate::theme::{
     primary_button, secondary_button, segmented_control, Palette, RADIUS_CARD, RADIUS_CONTROL,
 };
@@ -158,19 +159,11 @@ pub fn render_dashboard(app: &mut FloweryApp, ui: &mut egui::Ui, p: &Palette) {
                                         _ if resp.hovered() && ready_to_connect => p.accent,
                                         _ => p.hairline_strong,
                                     };
-                                    let icon_color = match &app.phase {
-                                        ConnectionPhase::Connected if is_verifying => p.accent,
-                                        ConnectionPhase::Connected if is_verify_failed => p.warning,
-                                        ConnectionPhase::Connected => p.positive,
-                                        ConnectionPhase::Failed(_) => p.negative,
-                                        ph if ph.is_busy() => p.accent,
-                                        _ if resp.hovered() => p.text_primary,
-                                        _ => p.text_secondary,
-                                    };
+                                    // Тёмный бейдж даже на светлой теме, чтобы белый пиксель-спрайт всегда чётко читался
                                     let inner_fill = if resp.hovered() {
-                                        p.hover_bg
+                                        egui::Color32::from_rgb(28, 31, 38)
                                     } else {
-                                        p.raised_bg
+                                        egui::Color32::from_rgb(16, 18, 23)
                                     };
 
                                     ui.painter().circle_filled(c, outer_r, p.trough_bg);
@@ -198,9 +191,17 @@ pub fn render_dashboard(app: &mut FloweryApp, ui: &mut egui::Ui, p: &Palette) {
                                         Stroke::new(1.5_f32, state_color),
                                     );
 
-                                    let icon_rect =
-                                        egui::Rect::from_center_size(c, vec2(28.0, 28.0));
-                                    draw_icon(ui.painter(), icon_rect, Icon::Power, icon_color);
+                                    let mascot_state = match &app.phase {
+                                        ConnectionPhase::Connected if is_verifying => MascotState::Connecting,
+                                        ConnectionPhase::Connected if is_verify_failed => MascotState::Warn,
+                                        ConnectionPhase::Connected => MascotState::Connected,
+                                        ConnectionPhase::Failed(_) => MascotState::Error,
+                                        ph if ph.is_busy() => MascotState::Connecting,
+                                        _ => MascotState::Idle,
+                                    };
+                                    let mascot_rect =
+                                        egui::Rect::from_center_size(c, vec2(64.0, 64.0));
+                                    app.mascot.draw(ui, mascot_state, mascot_rect);
 
                                     let hover_tip = if app.phase.is_connected() {
                                         "Нажми, чтобы отключиться"
