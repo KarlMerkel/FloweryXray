@@ -1,9 +1,22 @@
 # FloweryXray
 
+[![Release](https://img.shields.io/github/v/release/KarlMerkel/FloweryXray?style=flat-square)](https://github.com/KarlMerkel/FloweryXray/releases)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg?style=flat-square)](LICENSE)
+![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20(beta)%20%7C%20macOS%20(beta)-informational?style=flat-square)
+
 > [!IMPORTANT]
 > **FloweryXray — только бесплатный клиент с открытым кодом.** Своих VPN-серверов внутри нет: для работы нужна `https://`-ссылка подписки от твоего VPN-провайдера или Telegram-бота (проприетарные ссылки `happ://crypt` не поддерживаются).
 
-Лёгкий нативный VPN/прокси-клиент для **Windows, Linux и macOS** на **Rust** (`egui`/`eframe` + `tokio`), созданный как прозрачная и стабильная альтернатива Happ Desktop. Поддерживает два равноправных ядра — **Xray-core** и **sing-box** — и подписки Telegram-ботов.
+Лёгкий нативный VPN/прокси-клиент для **Windows, Linux (beta) и macOS (beta)** на **Rust** (`egui`/`eframe` + `tokio`), созданный как прозрачная и стабильная альтернатива Happ Desktop. Поддерживает два равноправных ядра — **Xray-core** и **sing-box** — и подписки Telegram-ботов.
+
+![FloweryXray Dashboard](docs/screenshots/dashboard.jpg)
+
+## Скачать
+
+Готовые сборки с контрольными суммами `SHA-256` лежат на странице [Releases](https://github.com/KarlMerkel/FloweryXray/releases):
+- **Windows (x64):** `flowery-xray-windows-x64.exe`
+- **Linux (x64, beta):** `flowery-xray-linux-x64` (`chmod +x` перед запуском)
+- **macOS (arm64, beta):** `flowery-xray-macos-arm64` (`chmod +x`, при блокировке Gatekeeper — `xattr -d com.apple.quarantine`)
 
 ## Возможности
 
@@ -53,7 +66,7 @@ cargo build --release
 
 Готовый файл появится в `target\release\flowery-xray.exe`. Пользовательские данные, ядра, логи и `state.json` хранятся в `%APPDATA%\FloweryXray\`.
 
-Также настроен workflow [.github/workflows/release.yml](.github/workflows/release.yml): при пуше тега `v*` (или ручном запуске) автоматически прогоняются тесты, собирается `flowery-xray.exe` и публикуется релиз с контрольной суммой `SHA-256`.
+Также настроен workflow [.github/workflows/release.yml](.github/workflows/release.yml): при пуше тега `v*` (или ручном запуске) автоматически прогоняются тесты, собираются бинарники под Windows, Linux и macOS и публикуется релиз с контрольными суммами `SHA-256`.
 
 ## Лицензия
 
