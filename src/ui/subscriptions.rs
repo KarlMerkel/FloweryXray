@@ -169,12 +169,33 @@ pub fn render_subscriptions(app: &mut FloweryApp, ui: &mut egui::Ui, p: &Palette
                                     .color(p.text_secondary),
                             );
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let exp_text = format_expire(info.expire);
+                                let exp_color = match info.expire {
+                                    Some(t) => {
+                                        let diff = t - chrono::Utc::now().timestamp();
+                                        if diff <= 0 {
+                                            p.negative
+                                        } else if diff < 3 * 86400 {
+                                            p.warning
+                                        } else {
+                                            p.text_secondary
+                                        }
+                                    }
+                                    None => p.text_muted,
+                                };
+                                let exp_tip = match info.expire.and_then(|t| chrono::DateTime::from_timestamp(t, 0)) {
+                                    Some(dt) => format!(
+                                        "Подписка действует до {}",
+                                        dt.with_timezone(&chrono::Local).format("%d.%m.%Y %H:%M")
+                                    ),
+                                    None => "Бот не передал дату окончания подписки".into(),
+                                };
                                 ui.label(
-                                    RichText::new(format!("Срок: {}", format_expire(info.expire)))
-                                        .monospace()
+                                    RichText::new(exp_text)
                                         .size(12.0)
-                                        .color(p.text_secondary),
-                                );
+                                        .color(exp_color),
+                                )
+                                .on_hover_text(exp_tip);
                             });
                         });
                         if let Some(frac) = info.fraction() {

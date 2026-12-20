@@ -484,19 +484,47 @@ pub fn format_bytes(bytes: u64) -> String {
 
 pub fn format_expire(ts: Option<i64>) -> String {
     let Some(t) = ts else {
-        return "Без срока".into();
+        return "Бессрочная".into();
     };
+    let date_str = chrono::DateTime::from_timestamp(t, 0)
+        .map(|dt| {
+            let local = dt.with_timezone(&chrono::Local);
+            (
+                local.format("%d.%m.%Y").to_string(),
+                local.format("%d.%m %H:%M").to_string(),
+            )
+        });
     let now = Utc::now().timestamp();
     let diff = t - now;
     if diff <= 0 {
-        return "Истекла".into();
+        return match date_str {
+            Some((d, _)) => format!("Истекла ({d})"),
+            None => "Истекла".into(),
+        };
     }
     let days = diff / 86400;
-    if days >= 1 {
-        format!("{days} дн.")
+    let rem_hours = (diff % 86400) / 3600;
+    if days >= 7 {
+        match date_str {
+            Some((d, _)) => format!("Осталось {days} дн. (до {d})"),
+            None => format!("Осталось {days} дн."),
+        }
+    } else if days >= 1 {
+        let left = if rem_hours > 0 {
+            format!("Осталось {days} дн. {rem_hours} ч.")
+        } else {
+            format!("Осталось {days} дн.")
+        };
+        match date_str {
+            Some((d, _)) => format!("{left} (до {d})"),
+            None => left,
+        }
     } else {
         let hours = (diff / 3600).max(1);
-        format!("{hours} ч.")
+        match date_str {
+            Some((_, dt)) => format!("Осталось {hours} ч. (до {dt})"),
+            None => format!("Осталось {hours} ч."),
+        }
     }
 }
 
@@ -512,6 +540,16 @@ mod tests {
         assert_eq!(u.used(), 3072);
         assert_eq!(u.total, 102400);
         assert_eq!(u.expire, Some(1900000000));
+    }
+
+    #[test]
+    fn formats_expire_clearly() {
+        assert_eq!(format_expire(None), "Бессрочная");
+        let past = Utc::now().timestamp() - 3600;
+        assert!(format_expire(Some(past)).starts_with("Истекла"));
+        let two_days = Utc::now().timestamp() + 2 * 86400 + 5 * 3600 + 60;
+        let s = format_expire(Some(two_days));
+        assert!(s.starts_with("Осталось 2 дн. 5 ч. (до "), "got: {s}");
     }
 
     #[test]
