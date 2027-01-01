@@ -22,6 +22,10 @@ pub fn render_dashboard(app: &mut FloweryApp, ui: &mut egui::Ui, p: &Palette) {
     let has_servers = !app.data.servers.is_empty();
     let has_active = app.active_server().is_some();
     let downloading_any = app.update_progress.values().any(|pr| !pr.done);
+    let effective_core = app
+        .active_server()
+        .map(|s| s.effective_core(app.data.settings.core))
+        .unwrap_or(app.data.settings.core);
 
     ScrollArea::vertical()
         .auto_shrink([false, false])
@@ -32,7 +36,7 @@ pub fn render_dashboard(app: &mut FloweryApp, ui: &mut egui::Ui, p: &Palette) {
                     ui.label(RichText::new("Подключение").size(22.0).color(p.text_primary));
                     let mode_str = format!(
                         "{} · {}",
-                        app.data.settings.core.label(),
+                        effective_core.label(),
                         app.data.settings.tunnel_mode.label()
                     );
                     ui.label(RichText::new(mode_str).size(12.5).color(p.text_secondary));
@@ -511,22 +515,43 @@ pub fn render_dashboard(app: &mut FloweryApp, ui: &mut egui::Ui, p: &Palette) {
                                         );
                                         app.data.settings.core = next;
                                         app.save();
-                                        if app.phase.is_connected() {
+                                        let srv_eff = app
+                                            .active_server()
+                                            .map(|s| s.effective_core(next))
+                                            .unwrap_or(next);
+                                        if srv_eff != next {
+                                            app.toast(&format!(
+                                                "Этот JSON-сервер работает только через {}",
+                                                srv_eff.label()
+                                            ));
+                                        } else if app.phase.is_connected() {
                                             app.toast("Ядро применится при следующем подключении");
                                         }
                                     }
                                     ui.add_space(4.0);
-                                    let core_desc = match app.data.settings.core {
-                                        CoreKind::Xray => {
-                                            "Лучше для JSON-подписок из Telegram-ботов"
-                                        }
-                                        CoreKind::SingBox => {
-                                            "Поддерживает исключение программ в TUN-режиме"
-                                        }
-                                    };
-                                    ui.label(
-                                        RichText::new(core_desc).size(11.0).color(p.text_muted),
-                                    );
+                                    if effective_core != app.data.settings.core {
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "Этот JSON-сервер в формате {} — запустится через {}",
+                                                effective_core.label(),
+                                                effective_core.label()
+                                            ))
+                                            .size(11.0)
+                                            .color(p.warning),
+                                        );
+                                    } else {
+                                        let core_desc = match app.data.settings.core {
+                                            CoreKind::Xray => {
+                                                "Лучше для JSON-подписок из Telegram-ботов"
+                                            }
+                                            CoreKind::SingBox => {
+                                                "Поддерживает исключение программ в TUN-режиме"
+                                            }
+                                        };
+                                        ui.label(
+                                            RichText::new(core_desc).size(11.0).color(p.text_muted),
+                                        );
+                                    }
                                 });
                             });
                     },

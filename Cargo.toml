@@ -1,6 +1,6 @@
 [package]
 name = "flowery-xray"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "FloweryXray — быстрый клиент на Rust (egui) для Xray и sing-box с поддержкой подписок Telegram-ботов"
 authors = ["FloweryXray Contributors"]

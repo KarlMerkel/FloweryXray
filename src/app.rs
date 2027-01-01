@@ -126,8 +126,10 @@ pub struct FloweryApp {
     pub ping_done: usize,
     pub ping_total: usize,
     pub auto_select_best_after_ping: bool,
+    pub pending_smart_search_after_stop: bool,
     pub ping_cancel: Arc<AtomicBool>,
     pub update_progress: HashMap<ComponentKind, UpdateProgress>,
+    pub sub_retry_after: HashMap<Uuid, Instant>,
 
     pub toast_msg: Option<(String, Instant)>,
     pub mascot: MascotTextures,
@@ -309,8 +311,10 @@ impl FloweryApp {
             ping_done: 0,
             ping_total: 0,
             auto_select_best_after_ping: false,
+            pending_smart_search_after_stop: false,
             ping_cancel: Arc::new(AtomicBool::new(false)),
             update_progress: HashMap::new(),
+            sub_retry_after: HashMap::new(),
             toast_msg: None,
             mascot: MascotTextures::default(),
             dwm_applied: false,
@@ -428,7 +432,11 @@ impl FloweryApp {
             .data
             .servers
             .iter()
-            .filter(|s| !self.failover_excluded.contains(&s.id) && s.last_url_ping_ms.is_some())
+            .filter(|s| {
+                !self.failover_excluded.contains(&s.id)
+                    && s.last_ping_error.is_none()
+                    && s.last_url_ping_ms.is_some_and(|ms| ms <= 2000)
+            })
             .min_by_key(|s| s.last_url_ping_ms.unwrap_or(u32::MAX))
             .map(|s| (s.id, s.display_title().to_string(), s.last_url_ping_ms.unwrap_or(0)));
 
@@ -436,9 +444,13 @@ impl FloweryApp {
             self.logger.warn(
                 LogCategory::Core,
                 "Автопереключение невозможно",
-                "Не осталось других проверенных рабочих серверов — запусти «Найти лучший»",
+                "Не осталось рабочих серверов — отключаем нерабочий туннель, чтобы вернуть интернет",
                 Some(reason.to_string()),
             );
+            self.toast("Связь пропала, запасных серверов нет — туннель отключён");
+            if self.phase.is_connected() || self.phase.is_busy() {
+                self.stop_connect();
+            }
             return;
         };
 
@@ -514,6 +526,7 @@ impl FloweryApp {
     }
 
     pub fn toggle_connection(&mut self) {
+        self.pending_smart_search_after_stop = false;
         if self.phase.is_connected() || self.phase.is_busy() {
             self.stop_connect();
         } else {
@@ -522,6 +535,7 @@ impl FloweryApp {
     }
 
     pub fn start_connect(&mut self) {
+        self.pending_smart_search_after_stop = false;
         if self.phase.is_busy() {
             return;
         }
@@ -778,6 +792,7 @@ impl FloweryApp {
         if self.sub_updating.contains(&id) {
             return;
         }
+        self.sub_retry_after.remove(&id);
         self.sub_updating.insert(id);
 
         let device = self.device.clone();
@@ -790,7 +805,16 @@ impl FloweryApp {
         };
 
         self.rt.spawn(async move {
-            let res = fetch_subscription(&sub, &device, proxy_url.as_deref(), &logger).await;
+            let mut res = fetch_subscription(&sub, &device, proxy_url.as_deref(), &logger).await;
+            if res.is_err() && proxy_url.is_some() {
+                logger.warn(
+                    LogCategory::Sub,
+                    "Повтор загрузки подписки напрямую",
+                    "Запрос через локальный прокси не удался — пробуем напрямую",
+                    None,
+                );
+                res = fetch_subscription(&sub, &device, None, &logger).await;
+            }
             let _ = tx.send(AppEvent::SubResult { id, result: res });
         });
     }
@@ -800,6 +824,19 @@ impl FloweryApp {
         if self.ping_running || self.data.servers.is_empty() {
             return;
         }
+        if self.phase.is_connected() && matches!(self.verify_state, VerifyState::Failed(_)) {
+            self.logger.info(
+                LogCategory::Ping,
+                "Остановка нерабочего туннеля перед подбором",
+                "Отключаем зависший туннель, чтобы замерить реальный пинг напрямую",
+                None,
+            );
+            self.pending_smart_search_after_stop = true;
+            self.stop_connect();
+            return;
+        }
+        let skip_tcp_prefilter =
+            self.phase.is_connected() && self.data.settings.tunnel_mode.is_tun();
         if self.phase.is_connected() {
             self.logger.warn(
                 LogCategory::Ping,
@@ -811,7 +848,11 @@ impl FloweryApp {
         }
         self.failover_excluded.clear();
         self.ping_running = true;
-        self.ping_stage = "TCP-отсев".into();
+        self.ping_stage = if skip_tcp_prefilter {
+            "HTTP 204".into()
+        } else {
+            "TCP-отсев".into()
+        };
         self.ping_done = 0;
         self.ping_total = self.data.servers.len();
         self.auto_select_best_after_ping = true;
@@ -845,7 +886,17 @@ impl FloweryApp {
         });
 
         self.rt.spawn(async move {
-            run_smart_best_search(servers, settings, paths, cancel, ptx, stx, logger).await;
+            run_smart_best_search(
+                servers,
+                settings,
+                paths,
+                skip_tcp_prefilter,
+                cancel,
+                ptx,
+                stx,
+                logger,
+            )
+            .await;
             let _ = tx.send(AppEvent::PingFinished);
         });
     }
@@ -1170,6 +1221,10 @@ impl FloweryApp {
                         Err(e) => {
                             self.active_rtt_ms = None;
                             self.verify_state = VerifyState::Failed(e);
+                            self.live_health_failures = 1;
+                            self.last_live_rtt_check = Instant::now()
+                                .checked_sub(Duration::from_secs(12))
+                                .unwrap_or_else(Instant::now);
                         }
                     }
                     self.update_tray();
@@ -1219,6 +1274,10 @@ impl FloweryApp {
                     self.tx_bps = 0.0;
                     self.last_tun_counters = None;
                     self.update_tray();
+                    if self.pending_smart_search_after_stop {
+                        self.pending_smart_search_after_stop = false;
+                        self.start_smart_best_search();
+                    }
                 }
                 AppEvent::ConnectFailed(msg) => {
                     self.connect_started = None;
@@ -1282,11 +1341,20 @@ impl FloweryApp {
                                     self.data.settings.active_server_id = first_new_id;
                                 }
                                 should_save = true;
+                                self.sub_retry_after.remove(&id);
                                 toast_text = Some(format!("Подписка «{sub_name}» обновлена"));
                             }
                             Err(e) => {
                                 sub.last_error = Some(e);
                                 should_save = true;
+                                self.sub_retry_after
+                                    .insert(id, Instant::now() + Duration::from_secs(20 * 60));
+                                self.logger.debug(
+                                    LogCategory::Sub,
+                                    "Пауза автообновления подписки",
+                                    "Следующая автопопытка через 20 мин",
+                                    None,
+                                );
                                 toast_text = Some("Ошибка обновления подписки".into());
                             }
                         }
@@ -1652,6 +1720,10 @@ impl eframe::App for FloweryApp {
                 .filter(|s| {
                     s.enabled
                         && s.auto_update
+                        && !self
+                            .sub_retry_after
+                            .get(&s.id)
+                            .is_some_and(|until| Instant::now() < *until)
                         && s.last_updated
                             .map(|t| (now - t).num_hours() >= s.update_interval_hours as i64)
                             .unwrap_or(false)

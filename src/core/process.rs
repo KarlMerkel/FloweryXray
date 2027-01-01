@@ -89,6 +89,7 @@ pub struct RunningTunnel {
     pub mode: TunnelMode,
     pub socks_port: u16,
     pub http_port: u16,
+    pub tun_interface_name: String,
     _job: Option<Arc<KillJob>>,
 }
 
@@ -107,6 +108,10 @@ impl RunningTunnel {
         );
         let _ = self.core_child.kill().await;
         let _ = self.core_child.wait().await;
+        if self.mode.is_tun() {
+            wait_tun_adapter_gone(&self.tun_interface_name, Duration::from_millis(1200)).await;
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        }
         logger.info(
             LogCategory::Core,
             "Туннель остановлен",
@@ -199,55 +204,96 @@ where
         Some(cfg_path.display().to_string()),
     );
 
-    // 2. Сразу запускаем ядро в Job Object (без повторного xray -test, который дважды грузил geoip/geosite!)
-    on_phase(ConnectionPhase::StartingCore);
-    let job = KillJob::new().map(Arc::new);
-    let mut cmd = Command::new(&core_exe);
-    match core_kind {
-        CoreKind::Xray => {
-            cmd.args(["run", "-c"]).arg(&cfg_path);
-            cmd.env("XRAY_LOCATION_ASSET", &paths.bin_dir);
-        }
-        CoreKind::SingBox => {
-            cmd.args(["run", "-c"]).arg(&cfg_path);
-        }
-    }
-    cmd.current_dir(&paths.bin_dir)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    #[cfg(windows)]
-    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-
-    logger.info(
-        LogCategory::Core,
-        format!("Запуск {}", core_kind.label()),
-        format!("Подключение к «{}» ({})", display_name, mode.label()),
-        Some(format!("SOCKS: {} | HTTP: {}", settings.socks_port, settings.http_port)),
-    );
-
-    let mut core_child = cmd
-        .spawn()
-        .map_err(|e| format!("Не удалось запустить {}: {e}", core_exe.display()))?;
-
-    if let (Some(j), Some(pid)) = (&job, core_child.id()) {
-        let attached = j.attach(pid);
-        logger.trace(
-            LogCategory::Windows,
-            "Job Object",
-            format!("{} PID={pid} привязан к Job Object: {attached}", core_kind.label()),
+    // 2. Если предыдущий TUN-адаптер ещё не освободился — дожидаемся его исчезновения
+    if mode.is_tun() && crate::platform::netstats::is_tun_adapter_up(&settings.tun_interface_name) {
+        logger.debug(
+            LogCategory::Tun,
+            "Ожидание освобождения TUN",
+            format!("Адаптер {} ещё активен — ждём завершения", settings.tun_interface_name),
+            None,
         );
+        wait_tun_adapter_gone(&settings.tun_interface_name, Duration::from_millis(1200)).await;
     }
 
-    spawn_pipe_logger(core_child.stdout.take(), core_kind.label(), "stdout", logger.clone());
-    spawn_pipe_logger(core_child.stderr.take(), core_kind.label(), "stderr", logger.clone());
+    // 3. Сразу запускаем ядро в Job Object (без повторного xray -test, который дважды грузил geoip/geosite!)
+    on_phase(ConnectionPhase::StartingCore);
+    let max_attempts = if mode == TunnelMode::TunNative { 2 } else { 1 };
+    let mut last_err: Option<String> = None;
+    let mut spawned_core: Option<(Child, Option<Arc<KillJob>>)> = None;
 
-    // 4. Ждём готовности локального SOCKS-порта (до 6 секунд с шагом 100мс)
-    let ready = wait_local_port(settings.socks_port, &mut core_child, Duration::from_secs(6)).await;
-    if let Err(e) = ready {
-        let _ = core_child.kill().await;
-        return Err(e);
+    for attempt in 0..max_attempts {
+        let job = KillJob::new().map(Arc::new);
+        let mut cmd = Command::new(&core_exe);
+        match core_kind {
+            CoreKind::Xray => {
+                cmd.args(["run", "-c"]).arg(&cfg_path);
+                cmd.env("XRAY_LOCATION_ASSET", &paths.bin_dir);
+            }
+            CoreKind::SingBox => {
+                cmd.args(["run", "-c"]).arg(&cfg_path);
+            }
+        }
+        cmd.current_dir(&paths.bin_dir)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        #[cfg(windows)]
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+
+        logger.info(
+            LogCategory::Core,
+            format!("Запуск {}", core_kind.label()),
+            format!("Подключение к «{}» ({})", display_name, mode.label()),
+            Some(format!("SOCKS: {} | HTTP: {}", settings.socks_port, settings.http_port)),
+        );
+
+        let mut core_child = cmd
+            .spawn()
+            .map_err(|e| format!("Не удалось запустить {}: {e}", core_exe.display()))?;
+
+        if let (Some(j), Some(pid)) = (&job, core_child.id()) {
+            let attached = j.attach(pid);
+            logger.trace(
+                LogCategory::Windows,
+                "Job Object",
+                format!("{} PID={pid} привязан к Job Object: {attached}", core_kind.label()),
+            );
+        }
+
+        spawn_pipe_logger(core_child.stdout.take(), core_kind.label(), "stdout", logger.clone());
+        spawn_pipe_logger(core_child.stderr.take(), core_kind.label(), "stderr", logger.clone());
+
+        // 4. Ждём готовности локального SOCKS-порта (до 12 секунд с шагом 25мс)
+        match wait_local_port(settings.socks_port, &mut core_child, Duration::from_secs(12)).await {
+            Ok(()) => {
+                spawned_core = Some((core_child, job));
+                break;
+            }
+            Err(e) => {
+                let _ = core_child.kill().await;
+                let _ = core_child.wait().await;
+                let is_early_exit = e.contains("Ядро завершилось до открытия порта");
+                if attempt + 1 < max_attempts && is_early_exit {
+                    logger.debug(
+                        LogCategory::Tun,
+                        "Повторный запуск TUN",
+                        "Ядро завершилось на старте (возможна гонка Wintun) — ждём и пробуем ещё раз",
+                        Some(e),
+                    );
+                    wait_tun_adapter_gone(&settings.tun_interface_name, Duration::from_millis(800))
+                        .await;
+                    tokio::time::sleep(Duration::from_millis(400)).await;
+                    continue;
+                }
+                last_err = Some(e);
+                break;
+            }
+        }
     }
+
+    let Some((mut core_child, job)) = spawned_core else {
+        return Err(last_err.unwrap_or_else(|| "Не удалось запустить ядро".into()));
+    };
     logger.debug(
         LogCategory::Core,
         "Локальный порт готов",
@@ -261,6 +307,7 @@ where
         let check_start = tokio::time::Instant::now();
         while check_start.elapsed() < Duration::from_millis(180) {
             if let Ok(Some(st)) = core_child.try_wait() {
+                let _ = core_child.wait().await;
                 return Err(format!("Ядро завершилось до открытия порта {} (код: {st})", settings.socks_port));
             }
             if crate::platform::netstats::read_tun_counters(&settings.tun_interface_name).is_some() {
@@ -379,6 +426,7 @@ where
         tokio::time::sleep(Duration::from_millis(250)).await;
         if let Ok(Some(st)) = tc.try_wait() {
             let _ = core_child.kill().await;
+            let _ = core_child.wait().await;
             return Err(format!("tun2proxy завершился сразу после запуска (код: {st})"));
         }
         Some(tc)
@@ -393,8 +441,19 @@ where
         mode,
         socks_port: settings.socks_port,
         http_port: settings.http_port,
+        tun_interface_name: settings.tun_interface_name.clone(),
         _job: job,
     })
+}
+
+async fn wait_tun_adapter_gone(interface_name: &str, max_wait: Duration) {
+    let start = tokio::time::Instant::now();
+    while start.elapsed() < max_wait {
+        if !crate::platform::netstats::is_tun_adapter_up(interface_name) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }
 
 async fn wait_local_port(port: u16, child: &mut Child, timeout: Duration) -> Result<(), String> {

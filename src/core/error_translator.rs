@@ -41,12 +41,14 @@ pub fn translate_error(raw: &str) -> Option<ErrorHint> {
         });
     }
 
-    if (low.contains("wintun") || low.contains("tun"))
-        && (low.contains("already exists")
-            || low.contains("in use")
-            || low.contains("busy")
-            || low.contains("failed to create adapter")
-            || low.contains("error creating interface"))
+    if low.contains("0x000004df")
+        || low.contains("failed to register rings")
+        || ((low.contains("wintun") || low.contains("tun"))
+            && (low.contains("already exists")
+                || low.contains("in use")
+                || low.contains("busy")
+                || low.contains("failed to create adapter")
+                || low.contains("error creating interface")))
     {
         return Some(ErrorHint {
             code: "TUN_BUSY".into(),
@@ -276,7 +278,7 @@ pub fn translate_error(raw: &str) -> Option<ErrorHint> {
     if low.contains("таймаут ожидания локального порта") {
         return Some(ErrorHint {
             code: "LOCAL_PORT_TIMEOUT".into(),
-            title: "Ядро не успело запуститься за 6 секунд".into(),
+            title: "Ядро не успело запуститься вовремя".into(),
             cause: "Выбранный порт может быть заблокирован, занят другой программой или ядро зависло при загрузке конфига.".into(),
             action: "Нажми «Очистить процессы» и попробуй снова, либо переключи режим на «Системный прокси» или смени порты в «Настройках».".into(),
             raw: truncate_raw(raw),
@@ -353,6 +355,15 @@ mod tests {
     #[test]
     fn detects_tun_busy() {
         let h = translate_error("Wintun: failed to create adapter: already exists").unwrap();
+        assert_eq!(h.code, "TUN_BUSY");
+    }
+
+    #[test]
+    fn detects_wintun_register_rings_error() {
+        let h = translate_error(
+            "Failed to register rings: Попытка выполнить операцию инициализации, которая уже проведена. (Code 0x000004DF)",
+        )
+        .unwrap();
         assert_eq!(h.code, "TUN_BUSY");
     }
 

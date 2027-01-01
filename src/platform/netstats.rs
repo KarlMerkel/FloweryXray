@@ -54,6 +54,37 @@ pub fn read_tun_counters(interface_name: &str) -> Option<TunByteCounters> {
 }
 
 #[cfg(windows)]
+pub fn is_tun_adapter_up(interface_name: &str) -> bool {
+    use windows::Win32::NetworkManagement::IpHelper::{
+        FreeMibTable, GetIfTable2, MIB_IF_TABLE2,
+    };
+    use windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
+
+    let needle = interface_name.to_lowercase();
+    unsafe {
+        let mut table_ptr: *mut MIB_IF_TABLE2 = std::ptr::null_mut();
+        if GetIfTable2(&mut table_ptr).is_err() || table_ptr.is_null() {
+            return false;
+        }
+        let table = &*table_ptr;
+        let rows = std::slice::from_raw_parts(table.Table.as_ptr(), table.NumEntries as usize);
+        let up = rows.iter().any(|row| {
+            let a_low = utf16_z(&row.Alias).to_lowercase();
+            let is_exact = (!needle.is_empty() && a_low.contains(&needle))
+                || a_low.contains("flowerytun");
+            is_exact && row.OperStatus == IfOperStatusUp
+        });
+        FreeMibTable(table_ptr as *const _);
+        up
+    }
+}
+
+#[cfg(not(windows))]
+pub fn is_tun_adapter_up(interface_name: &str) -> bool {
+    read_tun_counters(interface_name).is_some()
+}
+
+#[cfg(windows)]
 fn utf16_z(buf: &[u16]) -> String {
     let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
     String::from_utf16_lossy(&buf[..len])

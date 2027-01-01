@@ -270,8 +270,16 @@ impl AppLogger {
         let is_harmless_wintun = low.contains("failed to find matching adapter name")
             || low.contains("using existing driver")
             || low.contains("creating adapter");
-        let level = if is_harmless_wintun {
+        // Штатный сброс открытых сокетов ipstack при остановке tun2proxy — не ошибка
+        let is_harmless_ipstack_close =
+            low.contains("failed to send session removal") && low.contains("channel closed");
+        // Штатное сообщение запуска Xray (в stdout приходит с тегом [Warning])
+        let is_xray_started =
+            low.contains("[warning] core: xray") && low.contains("started");
+        let level = if is_harmless_wintun || is_harmless_ipstack_close {
             LogLevel::Debug
+        } else if is_xray_started {
+            LogLevel::Info
         } else if stream == "stderr"
             && (low.contains("error")
                 || low.contains("fatal")
@@ -428,4 +436,47 @@ pub fn redact_secrets(input: &str) -> String {
         s = re.replace_all(&s, "$1$2<redacted>").to_string();
     }
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn core_line_downgrades_harmless_ipstack_close_and_xray_started() {
+        let logger = AppLogger {
+            inner: Arc::new(Mutex::new(LoggerInner {
+                next_id: 1,
+                version: 0,
+                entries: VecDeque::new(),
+                log_dir: PathBuf::new(),
+                write_to_file: false,
+                last_error: None,
+            })),
+        };
+        logger.core_line(
+            "tun2proxy",
+            "stderr",
+            "[2026-12-29T09:12:13Z ERROR ipstack] Failed to send session removal for TCP 10.0.0.33:57277 -> 185.86.145.45:61443: channel closed",
+        );
+        logger.core_line(
+            "Xray",
+            "stdout",
+            "2026/12/29 20:30:09.601414 [Warning] core: Xray 26.11.9 started",
+        );
+
+        let snap = logger.snapshot();
+        let ipstack_entry = snap
+            .iter()
+            .find(|e| e.action == "tun2proxy (stderr)")
+            .expect("ipstack entry missing");
+        assert_eq!(ipstack_entry.level, LogLevel::Debug);
+        assert!(logger.last_error().is_none());
+
+        let xray_entry = snap
+            .iter()
+            .find(|e| e.action == "Xray (stdout)")
+            .expect("xray started entry missing");
+        assert_eq!(xray_entry.level, LogLevel::Info);
+    }
 }

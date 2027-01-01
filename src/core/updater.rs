@@ -48,7 +48,7 @@ fn build_client(proxy_url: Option<&str>, follow_redirects: bool) -> Result<reqwe
         reqwest::redirect::Policy::none()
     };
     let mut b = reqwest::Client::builder()
-        .user_agent("FloweryXray/0.1.0")
+        .user_agent("FloweryXray/0.2.0")
         .redirect(policy)
         .timeout(Duration::from_secs(180));
     if let Some(p) = proxy_url {

@@ -195,6 +195,12 @@ fn build_from_full_xray_raw(
         }
     }
 
+    // 3.5. Лечим типовые причины deadlock/обрыва в JSON-подписках:
+    //      - DoH https://... в dns.servers (заменяем на обычный IP DNS, не трогая localhost/RU-список)
+    //      - burstObservatory.pingConfig.connectivity (убираем проверку gosuslugi.ru, кладущую балансировщик)
+    sanitize_raw_xray_dns(obj);
+    sanitize_raw_xray_observatory(obj);
+
     // 4. Аккуратно добавляем пользовательские правила + защиту от multicast-петли в начало routing.rules,
     // не ломая balancers и burstObservatory подписки.
     // Если подписка уже содержит встроенный список RU-доменов/IP, не грузим лишние 27 МБ geoip/geosite.
@@ -230,6 +236,62 @@ fn build_from_full_xray_raw(
     }
 
     Ok(Some(cfg))
+}
+
+fn map_doh_to_ip(addr: &str) -> Option<&'static str> {
+    if !addr.starts_with("https://") || addr.starts_with("https+local://") {
+        return None;
+    }
+    if addr.contains("8.8.8.8") {
+        Some("8.8.8.8")
+    } else {
+        Some("1.1.1.1")
+    }
+}
+
+fn sanitize_raw_xray_dns(obj: &mut serde_json::Map<String, Value>) {
+    let Some(servers) = obj
+        .get_mut("dns")
+        .and_then(|d| d.get_mut("servers"))
+        .and_then(|s| s.as_array_mut())
+    else {
+        return;
+    };
+
+    let mut seen_strings = std::collections::HashSet::new();
+    let mut cleaned = Vec::with_capacity(servers.len());
+    for mut item in servers.drain(..) {
+        match &mut item {
+            Value::String(s) => {
+                if let Some(ip) = map_doh_to_ip(s) {
+                    *s = ip.to_string();
+                }
+                if seen_strings.insert(s.clone()) {
+                    cleaned.push(item);
+                }
+            }
+            Value::Object(m) => {
+                if let Some(addr) = m.get_mut("address").and_then(|v| v.as_str()).map(str::to_string) {
+                    if let Some(ip) = map_doh_to_ip(&addr) {
+                        m.insert("address".into(), json!(ip));
+                    }
+                }
+                cleaned.push(item);
+            }
+            _ => cleaned.push(item),
+        }
+    }
+    *servers = cleaned;
+}
+
+fn sanitize_raw_xray_observatory(obj: &mut serde_json::Map<String, Value>) {
+    if let Some(ping_cfg) = obj
+        .get_mut("burstObservatory")
+        .and_then(|b| b.get_mut("pingConfig"))
+        .and_then(|p| p.as_object_mut())
+    {
+        ping_cfg.remove("connectivity");
+    }
 }
 
 fn build_user_rules(
@@ -480,4 +542,96 @@ fn build_xray_stream(server: &ServerProfile, allow_insecure: bool) -> Value {
     }
 
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::models::CoreKind;
+    use uuid::Uuid;
+
+    #[test]
+    fn raw_xray_sanitizes_doh_and_burst_connectivity() {
+        let raw = json!({
+            "inbounds": [],
+            "outbounds": [
+                { "tag": "va", "protocol": "vless", "settings": {} },
+                { "tag": "direct", "protocol": "freedom", "settings": {} },
+                { "tag": "block", "protocol": "blackhole", "settings": {} }
+            ],
+            "dns": {
+                "servers": [
+                    { "address": "localhost", "domains": ["domain:avito.ru"], "skipFallback": true },
+                    { "address": "https://1.1.1.1/dns-query" },
+                    { "address": "https://8.8.8.8/dns-query" },
+                    "https://1.1.1.1/dns-query",
+                    "1.1.1.1",
+                    "localhost"
+                ]
+            },
+            "burstObservatory": {
+                "subjectSelector": ["va"],
+                "pingConfig": {
+                    "connectivity": "https://gosuslugi.ru",
+                    "destination": "http://www.gstatic.com/generate_204",
+                    "interval": "1m"
+                }
+            },
+            "routing": {
+                "domainStrategy": "IPIfNonMatch",
+                "balancers": [{ "tag": "bal_a", "selector": ["va"] }],
+                "rules": []
+            }
+        });
+
+        let srv = ServerProfile {
+            id: Uuid::new_v4(),
+            subscription_id: None,
+            name: "TestRaw".into(),
+            custom_name: None,
+            favorite: false,
+            protocol: Protocol::RawJson,
+            address: "1.2.3.4".into(),
+            port: 443,
+            raw_uri: None,
+            raw_json: Some(raw),
+            transport: "tcp".into(),
+            security: "reality".into(),
+            uuid_or_pass: None,
+            sni: None,
+            host: None,
+            path: None,
+            fingerprint: None,
+            public_key: None,
+            short_id: None,
+            flow: None,
+            alpn: Vec::new(),
+            service_name: None,
+            cipher: None,
+            alter_id: 0,
+            obfs: None,
+            obfs_password: None,
+            insecure: false,
+            core_override: Some(CoreKind::Xray),
+            last_tcp_ping_ms: None,
+            last_url_ping_ms: None,
+            last_ping_error: None,
+        };
+        let settings = AppSettings::default();
+        let paths = AppPaths::resolve();
+        let built = build_xray_config(&srv, &settings, &paths, None, None, None).unwrap();
+
+        let servers = built["dns"]["servers"].as_array().unwrap();
+        assert_eq!(servers[0]["address"], "localhost");
+        assert_eq!(servers[0]["domains"], json!(["domain:avito.ru"]));
+        assert_eq!(servers[1]["address"], "1.1.1.1");
+        assert_eq!(servers[2]["address"], "8.8.8.8");
+        assert_eq!(servers.iter().filter(|v| v.as_str() == Some("1.1.1.1")).count(), 1);
+        assert!(servers.iter().any(|v| v.as_str() == Some("localhost")));
+
+        let ping_cfg = built["burstObservatory"]["pingConfig"].as_object().unwrap();
+        assert!(!ping_cfg.contains_key("connectivity"));
+        assert_eq!(ping_cfg["destination"], "http://www.gstatic.com/generate_204");
+        assert_eq!(built["routing"]["balancers"][0]["tag"], "bal_a");
+    }
 }

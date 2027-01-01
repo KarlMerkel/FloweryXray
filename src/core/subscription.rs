@@ -13,7 +13,7 @@ pub const UA_PRESETS: &[(&str, &str)] = &[
     ("Happ/2.0.0 (Windows)", "Happ/2.0.0 (Windows)"),
     ("v2rayN/7.10.0", "v2rayN/7.10.0"),
     ("sing-box/1.12.0", "sing-box/1.12.0"),
-    ("FloweryXray/0.1.0", "FloweryXray/0.1.0"),
+    ("FloweryXray/0.2.0", "FloweryXray/0.2.0"),
 ];
 
 pub struct SubscriptionFetchResult {

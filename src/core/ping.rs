@@ -29,6 +29,7 @@ pub async fn run_smart_best_search(
     servers: Vec<ServerProfile>,
     settings: AppSettings,
     paths: AppPaths,
+    skip_tcp_prefilter: bool,
     cancel: Arc<AtomicBool>,
     tx: mpsc::UnboundedSender<PingUpdate>,
     stage_tx: mpsc::UnboundedSender<(String, usize, usize)>,
@@ -36,71 +37,86 @@ pub async fn run_smart_best_search(
 ) {
     let t_total = Instant::now();
     let total = servers.len();
-    logger.info(
-        LogCategory::Ping,
-        "Умный подбор: старт",
-        format!("Этап 1/2: TCP-отсев {total} серверов"),
-        None,
-    );
-    let _ = stage_tx.send(("TCP-отсев".into(), 0, total));
 
-    // Этап 1: быстрый параллельный TCP-отсев (таймаут до 1500 мс)
-    let tcp_timeout = Duration::from_millis(settings.ping_timeout_ms.min(1500).max(600));
-    let sem = Arc::new(Semaphore::new(24));
-    let mut tcp_handles = Vec::with_capacity(total);
-    for server in servers.clone() {
-        let sem = sem.clone();
-        let cancel = cancel.clone();
-        let tx = tx.clone();
-        let logger = logger.clone();
-        tcp_handles.push(tokio::spawn(async move {
-            let Ok(_permit) = sem.acquire_owned().await else {
-                return (server, None);
-            };
-            if cancel.load(Ordering::Relaxed) {
-                return (server, None);
-            }
-            let (ms, err) = tcp_ping(&server, tcp_timeout).await;
-            log_ping_result(&logger, &server.name, PingMode::Tcp, ms, &err);
-            let _ = tx.send(PingUpdate {
-                server_id: server.id,
-                mode: PingMode::Tcp,
-                ms,
-                error: err,
-            });
-            (server, ms)
-        }));
-    }
-
-    let mut alive: Vec<(ServerProfile, u32)> = Vec::new();
-    for h in tcp_handles {
-        if let Ok((srv, Some(ms))) = h.await {
-            alive.push((srv, ms));
-        }
-    }
-
-    if cancel.load(Ordering::Relaxed) {
-        logger.info(LogCategory::Ping, "Умный подбор отменён", "Остановлено на этапе TCP", None);
-        return;
-    }
-
-    alive.sort_by_key(|(_, ms)| *ms);
-    let candidates: Vec<ServerProfile> = if alive.is_empty() {
-        logger.warn(
+    let candidates: Vec<ServerProfile> = if skip_tcp_prefilter {
+        logger.info(
             LogCategory::Ping,
-            "TCP-отсев пуст",
-            "Ни один сервер не ответил по TCP — проверяем все по HTTP 204",
+            "Пропуск TCP-отсева",
+            "TUN активен — TCP-пинг через TUN показывает фиктивные 1–5 мс; сразу проверяем серверы по HTTP 204",
             None,
         );
         servers
     } else {
-        alive.into_iter().take(24).map(|(s, _)| s).collect()
+        logger.info(
+            LogCategory::Ping,
+            "Умный подбор: старт",
+            format!("Этап 1/2: TCP-отсев {total} серверов"),
+            None,
+        );
+        let _ = stage_tx.send(("TCP-отсев".into(), 0, total));
+
+        // Этап 1: быстрый параллельный TCP-отсев (таймаут до 1500 мс)
+        let tcp_timeout = Duration::from_millis(settings.ping_timeout_ms.min(1500).max(600));
+        let sem = Arc::new(Semaphore::new(24));
+        let mut tcp_handles = Vec::with_capacity(total);
+        for server in servers.clone() {
+            let sem = sem.clone();
+            let cancel = cancel.clone();
+            let tx = tx.clone();
+            let logger = logger.clone();
+            tcp_handles.push(tokio::spawn(async move {
+                let Ok(_permit) = sem.acquire_owned().await else {
+                    return (server, None);
+                };
+                if cancel.load(Ordering::Relaxed) {
+                    return (server, None);
+                }
+                let (ms, err) = tcp_ping(&server, tcp_timeout).await;
+                log_ping_result(&logger, &server.name, PingMode::Tcp, ms, &err);
+                let _ = tx.send(PingUpdate {
+                    server_id: server.id,
+                    mode: PingMode::Tcp,
+                    ms,
+                    error: err,
+                });
+                (server, ms)
+            }));
+        }
+
+        let mut alive: Vec<(ServerProfile, u32)> = Vec::new();
+        for h in tcp_handles {
+            if let Ok((srv, Some(ms))) = h.await {
+                alive.push((srv, ms));
+            }
+        }
+
+        if cancel.load(Ordering::Relaxed) {
+            logger.info(LogCategory::Ping, "Умный подбор отменён", "Остановлено на этапе TCP", None);
+            return;
+        }
+
+        alive.sort_by_key(|(_, ms)| *ms);
+        if alive.is_empty() {
+            logger.warn(
+                LogCategory::Ping,
+                "TCP-отсев пуст",
+                "Ни один сервер не ответил по TCP — проверяем все по HTTP 204",
+                None,
+            );
+            servers
+        } else {
+            alive.into_iter().take(24).map(|(s, _)| s).collect()
+        }
     };
 
     let cand_count = candidates.len();
     logger.info(
         LogCategory::Ping,
-        "Умный подбор: этап 2/2",
+        if skip_tcp_prefilter {
+            "Умный подбор: HTTP 204"
+        } else {
+            "Умный подбор: этап 2/2"
+        },
         format!("Проверяем HTTP 204 для топ-{cand_count} кандидатов"),
         None,
     );
@@ -305,23 +321,13 @@ async fn run_fast_url_ping_batch(
     }
 }
 
-/// Проверяет, можно ли безопасно поместить сервер в общий пакетный процесс Xray (1 outbound, без balancers/observatory).
+/// Проверяет, можно ли безопасно поместить сервер в общий пакетный процесс Xray.
+/// Отбрасываем только цепочки с proxySettings.tag (нужен граф outbounds) и не-Xray JSON.
 fn extract_simple_xray_outbound(server: &ServerProfile, allow_insecure_default: bool) -> Option<Value> {
     if server.protocol != Protocol::RawJson {
         return crate::core::config_xray::build_xray_outbound(server, allow_insecure_default).ok();
     }
     let raw = server.raw_json.as_ref()?;
-    // Пропускаем в отдельный запуск, если в конфиге есть balancers / observatory / loopback
-    if raw.get("burstObservatory").is_some()
-        || raw.get("observatory").is_some()
-        || raw
-            .get("routing")
-            .and_then(|r| r.get("balancers"))
-            .and_then(|b| b.as_array())
-            .is_some_and(|a| !a.is_empty())
-    {
-        return None;
-    }
     let outbounds = raw.get("outbounds").and_then(|v| v.as_array())?;
     if !outbounds.iter().any(|o| o.get("protocol").is_some()) {
         return None;
@@ -334,6 +340,14 @@ fn extract_simple_xray_outbound(server: &ServerProfile, allow_insecure_default: 
             .to_lowercase();
         !matches!(proto.as_str(), "freedom" | "blackhole" | "dns" | "loopback" | "")
     })?;
+    let has_chained_proxy = proxy_out
+        .get("proxySettings")
+        .and_then(|ps| ps.get("tag"))
+        .and_then(|t| t.as_str())
+        .is_some_and(|t| !t.trim().is_empty());
+    if has_chained_proxy {
+        return None;
+    }
     Some(proxy_out.clone())
 }
 
@@ -733,5 +747,76 @@ pub async fn verify_active_proxy(socks_port: u16, url: &str, timeout: Duration) 
         Ok(t0.elapsed().as_millis().max(1) as u32)
     } else {
         Err(format!("Проверка вернула HTTP {}", resp.status()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_raw_server(raw: Value) -> ServerProfile {
+        ServerProfile {
+            id: Uuid::new_v4(),
+            subscription_id: None,
+            name: "Raw".into(),
+            custom_name: None,
+            favorite: false,
+            protocol: Protocol::RawJson,
+            address: "1.2.3.4".into(),
+            port: 443,
+            raw_uri: None,
+            raw_json: Some(raw),
+            transport: "tcp".into(),
+            security: "reality".into(),
+            uuid_or_pass: None,
+            sni: None,
+            host: None,
+            path: None,
+            fingerprint: None,
+            public_key: None,
+            short_id: None,
+            flow: None,
+            alpn: Vec::new(),
+            service_name: None,
+            cipher: None,
+            alter_id: 0,
+            obfs: None,
+            obfs_password: None,
+            insecure: false,
+            core_override: None,
+            last_tcp_ping_ms: None,
+            last_url_ping_ms: None,
+            last_ping_error: None,
+        }
+    }
+
+    #[test]
+    fn extract_simple_outbound_accepts_raw_json_with_balancers() {
+        let srv = make_raw_server(json!({
+            "outbounds": [
+                { "tag": "va", "protocol": "vless", "settings": {} },
+                { "tag": "direct", "protocol": "freedom" }
+            ],
+            "burstObservatory": { "subjectSelector": ["va"] },
+            "routing": { "balancers": [{ "tag": "bal_a", "selector": ["va"] }] }
+        }));
+        let out = extract_simple_xray_outbound(&srv, false).unwrap();
+        assert_eq!(out["tag"], "va");
+        assert_eq!(out["protocol"], "vless");
+    }
+
+    #[test]
+    fn extract_simple_outbound_rejects_chained_proxy_settings() {
+        let srv = make_raw_server(json!({
+            "outbounds": [
+                {
+                    "tag": "va",
+                    "protocol": "vless",
+                    "proxySettings": { "tag": "relay" }
+                },
+                { "tag": "relay", "protocol": "vless" }
+            ]
+        }));
+        assert!(extract_simple_xray_outbound(&srv, false).is_none());
     }
 }
